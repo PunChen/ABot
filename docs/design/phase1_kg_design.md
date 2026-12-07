@@ -1,8 +1,8 @@
 # Phase 1 · 知识图谱层 详细设计（知识侧）
 
 > 状态：**设计稿，待评审**。对应 [detail_plan.md](detail_plan.md) Phase 1。
-> 范围：`graph_utils/` 新模块（存储/构建/查询/Wikidata 外挂）+ `abot graph` 命令 + learn/crawl 管道接线。
-> 不在本期：图引导检索接入三层 `find()`（Phase 2）、记忆晋升打分（Phase 3）、双亲 LLM 抽取（Phase 2）。
+> 范围：`graph_utils/` 新模块（存储/构建/查询/Wikidata 外挂）+ `abot graph` 命令 + learn/crawl 管道接线 + **经验区 schema 预留**（`exp_*` 经验 / `tpl_*` 路径模板 / `cf_*` 冲突记录，供 Phase 2 思考闭环写入）。
+> 不在本期：经验写入的对话管道与父母仲裁（Phase 2，见 [phase2_design.md](phase2_design.md)）、图引导检索接入三层 `find()`（Phase 2）、记忆晋升打分（Phase 3）、双亲 LLM 抽取（Phase 2）。
 
 ---
 
@@ -58,7 +58,76 @@
 ```
 
 - `o_type: "entity"` 时 `o` 为实体 id；`"literal"` 时 `o` 为字面值（如 `"e_000003|成立时间|#1956"`）——属性值不成实体，防实体表爆炸；
-- `p`（谓词）Phase 1 使用受控小词表：`属于 / 包含 / 部分 / 提及 / 相关 / 属于类目` + Wikidata 谓词标签直译；开放谓词留给 Phase 2 双亲 LLM 抽取。
+- `p`（谓词）Phase 1 使用受控小词表：`属于 / 包含 / 部分 / 提及 / 相关 / 属于类目` + Wikidata 谓词标签直译；经验区专用谓词：`引用 / 联动 / 仲裁自 / 升级为`；开放谓词留给 Phase 2 双亲 LLM 抽取。
+
+### 2.3 经验条目（`graph_utils/data/experiences.json`）
+
+**经验区是"日常内化"的载体**（见 [detail_plan.md](detail_plan.md) 2.4）：一次思考完成后，把"问题—路径—结论—引用关系"写入经验区，后续检索可 1 跳复用，形成经验链。
+
+```json
+"exp_000001": {
+  "id": "exp_000001",
+  "question_norm": "为什么天空是蓝色的",
+  "problem_type": "因果",
+  "anchors": ["e_000001", "e_000042"],
+  "path": [["e_000001", "散射", "#瑞利散射"]],
+  "answer": "因为瑞利散射……",
+  "rationale": "先确定主体，再查散射机制，最后归因",
+  "refs": ["exp_000000"],
+  "conflict": {"with": null, "type": null, "resolved_by": null},
+  "arbitration": null,
+  "source": "parent",
+  "score": 62,
+  "use_count": 1,
+  "last_used": "2026-11-25 18:00:00",
+  "created_at": "2026-11-25 17:40:00",
+  "base_model": "C_v1"
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `question_norm` | `text_utils.normalize(问题)`，幂等键之一 |
+| `problem_type` | 问题类型（因果/比较/定义/操作/…），配对与模板升级依据 |
+| `anchors` | 锚定实体 id，用于"实体→经验"检索 |
+| `path` | 本次思考的三元组路径；`o` 可为字面值（复用 2.2 的 literal 约定） |
+| `answer` / `rationale` | 结论与路径理由（rationale 供反思与评测） |
+| `refs` | 被引用的旧经验 id（残差联动的落点） |
+| `conflict` / `arbitration` | 冲突与父母仲裁结果（Phase 2 写入） |
+| `source` | `self / parent / generational` |
+| `score` / `use_count` / `last_used` | Phase 3 打分与遗忘的输入；Phase 1 只写默认值 |
+| `base_model` | 产生该经验的 C 版本，供代际追溯 |
+
+幂等：`hash(question_norm + path + answer)` 相同则不重复写入。
+
+### 2.4 路径模板（`graph_utils/data/templates.json`）
+
+多条同类型经验收敛出的可复用推理步骤，作为"KG 骨架"的候选模板：
+
+```json
+"tpl_000001": {
+  "id": "tpl_000001",
+  "problem_type": "比较",
+  "steps": ["识别比较对象", "对齐比较维度", "逐维比较", "汇总结论"],
+  "conditions": ["两个及以上实体", "存在可比维度"],
+  "success_rate": 0.0,
+  "use_count": 0,
+  "source": "parent",
+  "created_at": "2026-11-25 17:40:00"
+}
+```
+
+升级规则（Phase 3 执行）：同一 `problem_type` 下同类路径累计 ≥5 次且平均 score ≥80 → 自动升级为模板。
+
+### 2.5 冲突记录（`graph_utils/data/conflicts.jsonl`，追加写）
+
+父母仲裁的审计落点（Phase 2 写入）：
+
+```json
+{"id":"cf_000001","time":"2026-11-25 18:10:00","type":"结论冲突","exps":["exp_000001","exp_000077"],"question_norm":"…","resolution":"exp_000001","from":"AB","confidence":0.8}
+```
+
+只追加不修改，便于审计与回溯；`cf_*` 不参与衰减。
 
 ## 三、存储设计
 
@@ -73,6 +142,9 @@ graph_utils/
   data/
     entities.json
     edges.json
+    experiences.json    # exp_* 经验条目（Phase 2 写入）
+    templates.json      # tpl_* 路径模板
+    conflicts.jsonl     # cf_* 冲突与仲裁记录（追加写）
     meta.json           # id 计数器
     wikidata_cache.json
 ```
@@ -83,6 +155,8 @@ graph_utils/
 |---|---|---|
 | `_entities` | `dict[id, Entity]` | 实体表 |
 | `_edges` | `dict[dedup_key, Edge]` | 边表（天然去重） |
+| `_experiences` | `dict[id, Experience]` | 经验条目表（Phase 2 写入） |
+| `_templates` | `dict[id, Template]` | 路径模板表 |
 | `_by_norm` | `dict[norm, id]` | 名称/别名索引：**O(1) 实体解析** |
 | `_out` / `_in` | `dict[id, set[dedup_key]]` | 邻接索引：**O(度) 1 跳查询** |
 
@@ -112,14 +186,17 @@ graph_utils/
 
 ## 四、构建管道
 
-### 4.1 三条管道 + 一条预留
+### 4.1 知识管道 + 经验管道 + 预留对话管道
 
 | 管道 | 触发点 | 抽取逻辑 | 产出 |
 |---|---|---|---|
 | **learn 管道** | `DB.update()`（`Q => A`） | Q 整体 upsert 为实体，A 首句（≤100 字）作 `desc`；A 中能解析到已有实体的词建 `相关` 边 | 1 实体 + 0~N 边 |
 | **crawl 管道** | `DB.learn_url()` | 每个 `(term, summary)` upsert 实体 + `desc`；`wikidata.search_entity(term)` 命中 → 绑 `wikidata_id` + 拉取结构化三元组（见 4.3） | N 实体 + M 边 |
 | **summary 管道** | `DB.summarize_records()` | 与 KV 同步：每条导入记录的 key upsert 实体，与原句建 `提及` 边 | N 实体 + N 边 |
+| **经验管道（Phase 2 预留）** | C 的思考闭环（Phase 2） | 思考完成 → `exp_*` 经验条目 + `引用/联动/仲裁自` 边；多条同类经验收敛为 `tpl_*` | 1 exp + 0~N 边 |
 | **对话管道（预留）** | Phase 2 L1 实时成长 | `builder.from_text()` 接口已留空实现：jieba 抽实体骨架可用，双亲 LLM 抽取增强到 Phase 2 接入 | — |
+
+> 本期只实现经验/模板/冲突的**存储与 schema**；经验写入的触发逻辑（思考闭环、配对、父母仲裁）见 [phase2_design.md](phase2_design.md)。
 
 所有管道共用一个入口原则：**先过 `constitution` 入口过滤（Phase 0 钩子），再进图**。
 
@@ -161,7 +238,8 @@ abot graph 人工智能
 ```
 
 - 解析失败时：`difflib.get_close_matches` 给近似建议（复用 L3 编辑距离思路）：`unknown: xxx. did you mean: …`；
-- 输出上限：默认 20 边，`-a` 全量（防止刷屏，与 `records` 命令风格一致）。
+- 输出上限：默认 20 边，`-a` 全量（防止刷屏，与 `records` 命令风格一致）；
+- 实体卡增加"相关经验"区：引用该实体的 `exp_*` 条目按 `score` 排序，默认 3 条（`-a` 全量），用于验证经验区可用。
 
 ### 5.2 程序接口（Phase 2/3 消费）
 
@@ -190,6 +268,12 @@ class GraphStore:
     def touch(self, e_id): ...                                        # 查询命中计数（不触发写盘）
     def flush_if_dirty(self): ...                                     # 防抖落盘入口
     def flush(self): ...                                              # 立即落盘（命令路径用）
+
+    # 经验区（Phase 1 仅 schema 与存储，写入由 Phase 2 触发）
+    def upsert_experience(self, exp: dict) -> str                     # 幂等: question_norm+path+answer 去重
+    def link_experience(self, src_id: str, rel: str, dst_id: str,
+                        source: str = "parent") -> bool               # 引用/联动/仲裁自
+    def find_experiences(self, seed_ids: list, limit: int = 10) -> list
 
 # graph_utils/builder.py
 def from_learn_entry(key: str, value: str) -> int                     # 返回新增三元组数
@@ -237,6 +321,7 @@ package "持久化" {
   component "entities.json" as F1
   component "edges.json" as F2
   component "wikidata_cache.json" as F3
+  component "experiences.json\ntemplates.json\nconflicts.jsonl" as F4
 }
 
 actor "abot graph <实体>" as CMD
@@ -253,6 +338,7 @@ MEM --> IDX2
 MEM --> FLUSH
 FLUSH --> F1
 FLUSH --> F2
+FLUSH --> F4
 CMD --> IDX1 : 解析
 IDX1 --> IDX2 : 1 跳邻居
 @enduml
@@ -278,7 +364,10 @@ IDX1 --> IDX2 : 1 跳邻居
 - upsert 去重合并（同名/别名/Wikidata ID 三种对齐路径）；
 - link 去重、literal 边、subgraph 深度/上限截断；
 - 防抖 flush：dirty → flush_if_dirty → 文件内容与内存一致；崩溃窗口语义（未 flush 的变更允许丢失但文件不损坏）；
-- wikidata mock：缓存命中不发网络请求。
+- wikidata mock：缓存命中不发网络请求；
+- 经验条目幂等 upsert（`question_norm + path + answer` 相同去重）；
+- 联动边（`引用/联动/仲裁自`）去重与 1 跳召回；
+- 模板与冲突记录序列化：`conflicts.jsonl` 只追加不修改。
 
 **验收清单**（对齐 detail_plan.md Phase 1）：
 
@@ -286,4 +375,5 @@ IDX1 --> IDX2 : 1 跳邻居
 - [ ] `abot crawl <wiki url>` 后 `abot graph <页面主题>` 展示 Wikidata 拉取的邻居（或网络降级时仅 desc）；
 - [ ] `abot summary` 后图中有 `提及` 边；
 - [ ] 重复学习同一词条，`edges.json` 不增长（去重生效）；
+- [ ] 经验条目可落盘/加载、重复写入幂等、联动边去重生效（Phase 2 前置基础设施验收）；
 - [ ] 冷启动加载 1 万实体 + 5 万边的构造数据 < 0.5s（性能基线测试）。
