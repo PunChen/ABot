@@ -1,6 +1,8 @@
 # ABot
 
 > 一个用数据库检索驱动的对话机器人，AstrBot 插件（`>=4.17.0`）。
+>
+> 版本更新记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 
@@ -142,6 +144,8 @@ python -m pytest tests -q
 # 或纯 Python 运行
 python tests/run_tests.py
 ```
+
+提交代码前请同步更新 [CHANGELOG.md](CHANGELOG.md) 与 `metadata.yaml` 的版本号。
 
 ## 数据文件
 
