@@ -95,6 +95,8 @@ abot plan reminders                         # 查看当前用户提醒（含默�
 abot plan list week
 abot task list overdue
 abot task done tk_000002 进展顺利
+abot task edit tk_000013 | note=23:30 开始准备睡觉 | what=每天 00:30 前睡觉 | how=23:30 关灯
+abot task 更新 tk_000013 | 备注=手机放远一点
 abot plan remind tk_000002 2026-12-12 17:00 | every=none
 abot plan cancel pl_000001                  # 取消计划（状态改为 cancelled）
 abot plan del pl_000001                     # 彻底删除计划（级联子计划/任务/提醒）
@@ -110,6 +112,7 @@ abot plan review week
 - 计划进度 = 已完成任务 / 非取消任务；
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
+- **内容/备注更新**：`task edit <id> | note=... | what=... | how=... | who=... | due=... | title=...` 更新任务备注和字段，`task 更新` 等价；`plan edit` 可更新计划的 5W+1H、备注等；自然语言“把 tk_xxx 的备注改成……”会走 `task.edit`，不会删除重建；字段留空（如 `| note=`）可清空备注；
 - 列表分页可用 `page=N`（也可写成 `| page=N`）；页脚提示的 `abot task list page=2` 可以直接执行；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
 - **任务转计划**：`task convert <tk_id>`（或 `abot tk_xxx 转换成计划`）会在任务当前所属计划下创建子计划，复制 title/what/how/who/due/note，转移该任务的提醒，并移除原任务；不能把默认计划作为父计划（属于默认计划的任务会转为根计划）；源计划必须是打开状态；

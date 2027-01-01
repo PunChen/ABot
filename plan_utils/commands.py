@@ -239,7 +239,7 @@ COMMANDS = {
         "usage_en": "show <id>",
     },
     ("plan", "edit"): {
-        "aliases": ["编辑", "修改"],
+        "aliases": ["编辑", "修改", "更新"],
         "args": {
             "id": {"type": "string", "required": True},
             "title": {"type": "string"},
@@ -255,7 +255,7 @@ COMMANDS = {
             "priority": {"type": "integer", "enum": [1, 2, 3, 4]},
             "tags": {"type": "array", "items": {"type": "string"}},
         },
-        "desc_zh": "修改计划字段（含 5W+1H、父计划）",
+        "desc_zh": "修改计划字段（含 5W+1H、备注 note、父计划）",
         "desc_en": "Edit plan fields (including 5W+1H and parent plan)",
         "usage_zh": "edit <id> | parent=<父计划ID> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
         "usage_en": "edit <id> | parent=<parent_plan_id> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
@@ -518,7 +518,7 @@ COMMANDS = {
         "usage_en": "reopen <id>",
     },
     ("task", "edit"): {
-        "aliases": ["编辑", "修改"],
+        "aliases": ["编辑", "修改", "更新"],
         "args": {
             "id": {"type": "string", "required": True},
             "title": {"type": "string"},
@@ -528,7 +528,7 @@ COMMANDS = {
             "note": {"type": "string"},
             "due": {"type": "string"},
         },
-        "desc_zh": "修改任务字段（what=目标，how=过程）",
+        "desc_zh": "修改任务字段（title/what=目标/how=过程/who/note=备注/due）",
         "desc_en": "Edit task fields (what=goal, how=process)",
         "usage_zh": "edit <id> | title=... | what=... | how=... | who=... | note=... | due=...",
         "usage_en": "edit <id> | title=... | what=... | how=... | who=... | note=... | due=...",

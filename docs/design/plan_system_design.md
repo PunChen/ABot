@@ -613,8 +613,8 @@ abot 计划 取消提醒 <目标ID>
 
 | 命名空间 | 子命令（英文） | 子命令（中文） |
 |---|---|---|
-| plan / 计划 | add, list, show, edit, convert, del/delete, pause, resume, done, cancel, reopen, remind, reminders, tree, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 转换为任务/转换成任务/转成任务, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 树/计划树, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
-| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, convert, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 转换为计划/转换成计划/转成计划, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
+| plan / 计划 | add, list, show, edit, convert, del/delete, pause, resume, done, cancel, reopen, remind, reminders, tree, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改/更新, 转换为任务/转换成任务/转成任务, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 树/计划树, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
+| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, convert, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改/更新, 转换为计划/转换成计划/转成计划, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
 
 ---
 

@@ -201,6 +201,8 @@ class KeywordParseTest(unittest.TestCase):
     def test_parse_edit_and_done_note(self):
         sub, args = parse_command("plan", "编辑 pl_000001 | 备注=更新备注")
         self.assertEqual((sub, args["note"]), ("edit", "更新备注"))
+        sub, args = parse_command("task", "更新 tk_000002 | 备注=新备注")
+        self.assertEqual((sub, args["note"]), ("edit", "新备注"))
         sub, args = parse_command("task", "完成 tk_000002 顺利")
         self.assertEqual((sub, args["note"]), ("done", "顺利"))
         sub, args = parse_command("task", "阻塞 tk_000002 等审批")
@@ -443,12 +445,17 @@ class PlanCrudTest(BaseServiceTest):
         task = self.store.get_task("tk_000002")
         self.assertEqual(task["who"], ["1782436063"])
         self.service.handle(
-            "task", "edit tk_000002 | 目标=新目标 | 过程=新过程 | 谁=abc", self.ctx
+            "task",
+            "edit tk_000002 | 目标=新目标 | 过程=新过程 | 谁=abc | 备注=新备注",
+            self.ctx,
         )
         task = self.store.get_task("tk_000002")
         self.assertEqual(task["what"], "新目标")
         self.assertEqual(task["how"], "新过程")
         self.assertEqual(task["who"], ["abc"])
+        self.assertEqual(task["note"], "新备注")
+        show = self.service.handle("task", "show tk_000002", self.ctx)
+        self.assertIn("备注：新备注", show)
 
     def test_plan_add_default_title_english(self):
         self.service.handle("plan", "lang en", self.ctx)
@@ -1867,6 +1874,40 @@ class RouterTest(BaseServiceTest):
         )
         self.assertIsNotNone(converted)
         self.assertEqual(converted["plan_id"], "pl_000001")
+
+    def test_nl_task_edit_note_and_content(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task", "add pl_000001 | title=背单词", self.ctx
+        )
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "task.edit",
+                        "args": {
+                            "id": "tk_000002",
+                            "note": "每天 30 分钟",
+                            "what": "积累词汇",
+                            "how": "早晚各 15 分钟",
+                        },
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language(
+                "把tk_000002的备注改成每天30分钟，目标积累词汇", dict(self.ctx)
+            )
+        )
+        self.assertIn("已更新任务", reply)
+        task = self.store.get_task("tk_000002")
+        self.assertEqual(task["note"], "每天 30 分钟")
+        self.assertEqual(task["what"], "积累词汇")
+        self.assertEqual(task["how"], "早晚各 15 分钟")
 
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(
