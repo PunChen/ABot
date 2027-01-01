@@ -74,11 +74,11 @@ flowchart LR
 
 | 术语 | 定义 |
 |---|---|
-| **计划（plan）** | **整体计划/目标**（如“每周写周报”“雅思备考”），ID 前缀 `pl_`；可设置整体截止时间、优先级、标签 |
-| **任务（task）** | **计划每一次的实际执行**（如“本周一写周报”“12 月第 1 次模拟考”），ID 前缀 `tk_`；必须属于某个计划 |
-| reminder（提醒） | **任务执行的监督方式**：挂在任务上的一次性/周期触发条目，ID 前缀 `rm_`；旧数据的计划级提醒仍可兼容读取/调度，但新创建的提醒始终挂到任务 |
-| owner | 创建者用户 ID（私聊/群聊均为 `event.get_sender_id()`） |
-| session | 提醒投递目标（`event.unified_msg_origin`） |
+| **计划（plan）** | **整体计划/目标**（如“每周写周报”“雅思备考”），ID 前缀 `pl_`；内容按 **5W+1H** 结构化存储（why 为什么 / what 做什么 / who 谁做 / when 何时 / where 何地 / how 如何），不区分正式与非正式计划 |
+| **任务（task）** | **计划每一次的实际执行**（如“本周一写周报”“12 月第 1 次模拟考”），ID 前缀 `tk_`；必须属于某个计划；通过 `what`（目标）与 `how`（过程）描述本次执行 |
+| reminder（提醒） | **任务执行的监督方式**（也可通知任意人员）：挂在任务上的一次性/周期触发条目，ID 前缀 `rm_`；提醒对象默认创建者；旧数据的计划级提醒仍可兼容读取/调度 |
+| owner | 创建者用户 ID（私聊/群聊均为 `event.get_sender_id()`）；也是 `who` 与提醒对象的默认值 |
+| session | 默认投递会话（`event.unified_msg_origin`） |
 | 进度 | 计划派生指标：已完成任务数 / 应执行任务数（排除已取消任务）；无任务时显示 `—` |
 | 逾期 | 未完成且 `due_at < now`；计划看自身 `due_at`，任务看自身 `due_at` |
 | NL 路由 | 自然语言输入经 LLM 判断意图、抽取参数并选择标准命令的过程（第八节） |
@@ -88,10 +88,13 @@ flowchart LR
 Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
    │                                         ▲
    └────────────────1:N───────────────────────┘
+   （“默认计划” is_default=true：无目标提醒自动在此创建任务）
 ```
 
 - **任务不允许脱离计划独立存在**：`task add` 必须给出 `<plan_id>`；
-- **提醒是任务的执行监督**：新提醒始终挂到任务；若用户只说了“1分钟后提醒我打字”这类没有目标的内容，按标题自动匹配已有任务/计划，匹配不到则自动创建“计划 + 任务 + 提醒”，不追问“挂到哪个计划”；
+- **计划内容以 5W+1H 存储**：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不设正式/非正式标志；
+- **任务描述目标与过程**：`what`（本次目标）、`how`（过程/方法）、`who`（执行人，默认创建者）；
+- **提醒是任务的执行监督**：新提醒始终挂到任务；没有指定目标时，在用户的**默认计划**（`title=默认计划`，`is_default=true`）下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
 - 计划删除 → 其全部任务与提醒级联删除；任务删除 → 其提醒级联删除；
 - 计划完成/取消 → 该计划及其任务的所有待触发提醒自动置 `cancelled`；任务保持原状态供查看。
 
@@ -157,6 +160,13 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
   "session": "aiocqhttp:FriendMessage:1782436063",
   "title": "每周写周报",
   "note": "面向团队周会输出",
+  "why": "让团队同步进展，减少重复沟通",
+  "what": "每周五前产出周报并在周会汇报",
+  "who": ["1782436063"],
+  "when": "每周五上午",
+  "where": "团队群/周会",
+  "how": "周四收集信息，周五上午完成初稿",
+  "is_default": false,
   "status": "active",
   "priority": 2,
   "tags": ["work"],
@@ -176,6 +186,13 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `session` | str | 创建时会话 ID，供提醒默认投递 |
 | `title` | str | 1–200 字符，去首尾空白；**未提供时默认 `新计划`（中文）/ `New plan`（英文），不追问用户** |
 | `note` | str | 0–2000 字符 |
+| `why` | str | **Why**：为什么做；0–2000 字符，缺省 `""` |
+| `what` | str | **What**：做什么/目标；0–2000 字符，缺省 `""` |
+| `who` | list[str] | **Who**：谁去做；**默认 `[owner_id]`（创建者）**，可指定多个 |
+| `when` | str | **When**：何时做（文字描述，如“每周五上午”）；机器可排序的截止时间仍用 `due_at` |
+| `where` | str | **Where**：何地做/场景；缺省 `""` |
+| `how` | str | **How**：实现途径/方法；缺省 `""` |
+| `is_default` | bool | 是否为该用户的“默认计划”（无目标提醒自动在此创建任务）；缺省 `false`；不区分正式/非正式计划 |
 | `status` | str | `active` \| `paused` \| `done` \| `cancelled` |
 | `priority` | int | 1–4，1 最高，默认 3；展示 `P1`–`P4` |
 | `tags` | list[str] | ≤10 个，每个 ≤32 字符，小写、去 `#`、去重 |
@@ -194,6 +211,9 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
   "session": "aiocqhttp:FriendMessage:1782436063",
   "title": "第 1 周：写周报",
   "note": "",
+  "what": "提交第 1 周周报",
+  "how": "收集本周进展 → 写初稿 → 提交并请求反馈",
+  "who": ["1782436063"],
   "status": "todo",
   "due_at": "2026-12-12T18:00:00+08:00",
   "blocked_reason": null,
@@ -212,6 +232,9 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `owner_id` / `session` | str | 同计划；用于隔离与提醒投递 |
 | `title` | str | 1–200 字符；未提供时默认 `"{计划标题} · 第 N 次执行"`（N 为该计划已有任务数+1） |
 | `note` | str | 0–2000 字符；执行记录/结果 |
+| `what` | str | 本次执行的**目标**；0–2000 字符，缺省 `""` |
+| `how` | str | 本次执行的**过程/方法**（步骤）；0–2000 字符，缺省 `""` |
+| `who` | list[str] | 执行人（Who）；**默认 `[owner_id]`（创建者）**，可指定多个 |
 | `status` | str | `todo` \| `in_progress` \| `blocked` \| `done` \| `cancelled` |
 | `due_at` | str \| null | **本次执行时间**，ISO 8601 带偏移 |
 | `blocked_reason` | str \| null | `block` 记录，`unblock/done/cancel/reopen` 清空 |
@@ -229,8 +252,11 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
   "id": "rm_000003",
   "target_id": "tk_000002",
   "target_kind": "task",
+  "subject": "第 1 周：写周报",
   "owner_id": "1782436063",
   "session": "aiocqhttp:FriendMessage:1782436063",
+  "recipients": ["1782436063"],
+  "recipient_sessions": ["aiocqhttp:FriendMessage:1782436063"],
   "fire_at": "2026-12-12T17:00:00+08:00",
   "fire_at_ts": 1797075600,
   "repeat": "none",
@@ -245,8 +271,12 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 
 | 字段 | 说明 |
 |---|---|
-| `target_id` / `target_kind` | 目标 ID 及类型：**新创建提醒的 `target_kind` 固定为 `task`**（传入计划 ID 时自动选用/创建其下任务）；旧数据中的 `plan` 目标保留兼容 |
-| `owner_id` / `session` | 冗余存储，便于扫描与审计；取自目标项 |
+| `target_id` / `target_kind` | 目标 ID 及类型：**新创建提醒的 `target_kind` 固定为 `task`**；传入计划 ID 时自动选用/创建其下任务；无目标时在默认计划下创建任务；旧数据中的 `plan` 目标保留兼容 |
+| `subject` | 提醒事项（默认取任务标题） |
+| `owner_id` | 创建者 ID（也是 `who` / 提醒对象默认值） |
+| `session` | 创建时会话（兼容字段/旧数据） |
+| `recipients` | 提醒对象列表：默认 `[owner_id]`（创建者）；可指定其他用户/群 ID 或完整会话 |
+| `recipient_sessions` | 解析后的投递会话列表（如 `aiocqhttp:FriendMessage:<qq>` / `aiocqhttp:GroupMessage:<群号>`）；调度器逐一发送 |
 | `fire_at` / `fire_at_ts` | ISO 8601 带偏移 / UTC epoch 秒（扫描用） |
 | `repeat` | `none` \| `daily` \| `weekly` \| `monthly` |
 | `until` | 周期截止日期（含当日，用户时区 23:59:59）；null 表示无限 |
@@ -256,6 +286,8 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `lang` | 推送文案语言（创建时按回复语言规则解析为 `zh` 或 `en` 并固化） |
 
 - 每个目标（计划或任务）最多 5 条提醒；
+- 无目标提醒默认在“默认计划”（`is_default=true`）下创建任务并关联提醒；不追问计划；
+- 提醒对象默认创建者；指定 `notify=` 时替换默认对象（支持用户 ID、`group:<群号>`、完整会话字符串）；
 - monthly 规则：按创建日期的“日”顺延；目标月无该日则取月末；
 - 任务完成/取消，或所属计划完成/取消时，其待触发提醒置 `cancelled`。
 
@@ -268,7 +300,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
   - `YYYY-MM-DD HH:MM` → 精确时间；
   - `today` / `tomorrow`（中文：`今天` / `明天`）→ 当日/次日 23:59:00；
   - `+Nd`（如 `+3d`）→ N 天后 23:59:00；
-  - 提醒时间额外接受 `HH:MM`（今日该时刻；已过则报错“时间已过 / time has passed”）；
+  - 提醒时间额外接受 `HH:MM`（今日该时刻；已过则报错“时间已过 / time has passed”）、`+Nm`（N 分钟后）、`+Nh`（N 小时后）；
   - 其余格式 → 明确报用法错误，不做模糊猜测。
 
 ---
@@ -445,19 +477,22 @@ class PlanStore:
 - 示例：
 
 ```
-abot plan add 每周写周报 | due=2026-12-31 | prio=2 | tag=work
-abot 计划 添加 每周写周报 | 截止=2026-12-31 | 优先级=2 | 标签=work
-abot task add pl_000001 | title=第 1 周：写周报 | due=2026-12-12 18:00
-abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 截止=2026-12-12 18:00
+abot plan add 每周写周报 | why=同步团队进展 | what=每周五前提交周报 | how=周四收集周五初稿 | due=2026-12-31 | prio=2 | tag=work
+abot 计划 添加 每周写周报 | 为什么=同步团队进展 | 做什么=每周五前提交周报 | 如何=周四收集周五初稿 | 截止=2026-12-31
+abot task add pl_000001 | title=第 1 周：写周报 | what=提交第 1 周周报 | how=收集→初稿→提交 | due=2026-12-12 18:00
+abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
 abot plan remind tk_000002 2026-12-12 17:00 | every=none
 abot 计划 提醒 pl_000001 2026-12-11 09:00 | 周期=每周
+abot plan remind | time=+1m | title=打字
 abot plan list week | tag=work | page=2
 abot plan list 逾期 | 页=1
 abot plan lang zh
 abot 计划 语言 中文
 ```
 
-- `task add` 必须带 `<plan_id>`（第一参数）；标题缺省为 `"{计划标题} · 第 N 次执行"`；
+- 5W+1H 字段：`why`（为什么）、`what`（做什么/目标）、`who`（谁，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；中英键名均可（如 `who=` / `谁=`、`what=` / `目标=`、`how=` / `过程=`）；
+- 任务字段：`what`（目标）、`how`（过程）、`who`（执行人，默认创建者）；`who` 可逗号分隔多个；
+- 任务必须带 `<plan_id>`（第一参数）；标题缺省为 `"{计划标题} · 第 N 次执行"`；
 - 校验失败给出明确原因，不静默纠正。
 
 ### 7.4 回复语言
@@ -531,9 +566,10 @@ abot 计划 取消提醒 <目标ID>
 ```
 
 - 带 `<目标ID>`：`pl_*` 时选用/创建其下任务并挂提醒；`tk_*` 时直接挂到该任务（旧计划级提醒兼容读取/调度，新提醒一律 task 级）；
-- 不带目标：按 `title` 自动匹配已有未完成任务 → 未命中则匹配进行中的计划并在其下创建任务 → 仍未命中则自动创建计划 + 任务 + 提醒；不追问“挂到哪个计划”；
+- 不带目标：在用户的“默认计划”（`is_default=true`，无则创建）下**创建任务**并关联提醒；不追问“挂到哪个计划”、不猜现有计划；
+- 提醒对象默认创建者：`recipients=[owner_id]`；指定 `notify=<qq>` / `notify=group:<群号>` / 完整会话字符串时替换默认对象；投递会话由当前平台前缀解析（如 `aiocqhttp:FriendMessage:<qq>` / `aiocqhttp:GroupMessage:<群号>`）；
 - `task remind` / `任务 提醒` 与 `plan remind` 等价；
-- 时间支持绝对时间、`HH:MM`（今日）、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）等；
+- 时间支持绝对时间、`HH:MM`（今日）、`+Nm`、`+Nh`、`+Nd` 等；
 - 每目标最多 5 条提醒；超过报错；
 - `unremind` 对计划目标会取消该计划及其任务上的待触发提醒；不指定 `rm=` 时取消全部 `scheduled` 提醒。
 
@@ -621,7 +657,7 @@ abot <text>
 - `command` 必须是注册表中的命令名；`args` 必须符合该命令参数 schema；
 - `actions` 最多 `plan.llm.max_actions`（默认 5）个，按顺序执行；某个失败则停止并说明已成功/失败；
 - `confidence` 低于阈值（默认 0.6）或 `need_clarification=true` → 不执行任何 action，返回澄清问题；
-  - 但**不要为缺少可选字段（标题/截止/优先级/标签）追问**：创建类请求直接返回 action，缺标题由系统使用默认标题；
+  - 但**不要为缺少可选字段（标题/截止/优先级/标签/5W+1H 细节）追问**：创建类请求直接返回 action，缺标题由系统使用默认标题；`who` 缺省为创建者；不区分正式/非正式计划；
   - 仅当目标对象本身存在歧义（如“那个计划”无法从引用/历史/上下文确定）才澄清，优先从引用消息、最近对话历史与当前计划/任务摘要中解析指代；
 - `language`：zh/en，用于回复；最终回复语言仍优先用户显式偏好。
 
@@ -631,19 +667,19 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 
 | command | 说明 | args |
 |---|---|---|
-| `plan.add` | 创建整体计划 | title, due?, prio?, tag?, note? |
+| `plan.add` | 创建整体计划 | title, why?, what?, who?, when?, where?, how?, due?, prio?, tag?, note? |
 | `plan.list` | 列出计划 | view?, tag?, page? |
 | `plan.show` | 计划详情 | id |
-| `plan.edit` | 修改计划 | id, title?/note?/due?/prio?/tag? |
+| `plan.edit` | 修改计划 | id, title?/why?/what?/who?/when?/where?/how?/note?/due?/prio?/tag? |
 | `plan.pause` / `plan.resume` | 暂停/恢复 | id |
 | `plan.done` / `plan.cancel` / `plan.reopen` | 计划状态 | id |
-| `task.add` | 为计划添加执行任务 | plan_id, title?, due?, note? |
+| `task.add` | 为计划添加执行任务 | plan_id, title?, what?, how?, who?, due?, note? |
 | `task.list` | 列出任务 | plan_id?/view?/page? |
 | `task.show` | 任务详情 | id |
 | `task.start` / `task.block` / `task.unblock` | 任务状态 | id, reason? |
 | `task.done` / `task.cancel` / `task.reopen` | 任务状态 | id, note? |
-| `task.edit` | 修改任务 | id, title?/note?/due? |
-| `plan.remind` / `plan.unremind` | 任务提醒（监督执行；可只给标题/时间，自动匹配或创建任务与计划） | id?, time, title?, plan_id?, repeat?, until?, reminder_id? |
+| `task.edit` | 修改任务 | id, title?/what?/how?/who?/note?/due? |
+| `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
 | `plan.review` | 复盘统计 | view? |
 | `plan.lang` | 设置语言 | lang |
 
@@ -652,9 +688,15 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 ```json
 {
   "name": "plan.add",
-  "description": "创建一个整体计划",
+  "description": "创建一个整体计划（5W+1H 可选字段）",
   "args": {
-    "title": {"type": "string", "required": true},
+    "title": {"type": "string", "required": false},
+    "why": {"type": "string", "required": false},
+    "what": {"type": "string", "required": false},
+    "who": {"type": "array", "items": {"type": "string"}, "required": false},
+    "when": {"type": "string", "required": false},
+    "where": {"type": "string", "required": false},
+    "how": {"type": "string", "required": false},
     "due": {"type": "string", "required": false, "format": "YYYY-MM-DD[ HH:MM]"},
     "priority": {"type": "integer", "enum": [1, 2, 3, 4], "required": false},
     "tags": {"type": "array", "items": {"type": "string"}, "required": false},
@@ -704,15 +746,17 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | 用户输入 | 路由结果 |
 |---|---|
 | `abot 帮我建一个每周写周报的计划，截止到 12 月底` | `plan.add(title=每周写周报, due=2026-12-31)` |
+| `abot 建个计划：为什么=升职，做什么=学好英语，谁=我，何时=每晚，何地=家，如何=背单词` | `plan.add(title=…, why=升职, what=学好英语, when=每晚, where=家, how=背单词)`；`who` 省略→默认创建者 |
 | `abot 在周报计划里加一个任务，这周五写初稿` | `task.add(plan_id=pl_000001, title=写初稿, due=2026-12-12)` |
 | `abot 我有哪些任务逾期了` | `task.list(view=overdue)` |
 | `abot 这周五的周报写完了，进展顺利` | `task.done(id=tk_000002, note=进展顺利)` |
 | `abot 先把周报计划暂停一下` | `plan.pause(id=pl_000001)` |
-| `abot 周六下午三点提醒我写周报` | `plan.remind(id=..., fire_at=... 15:00)` |
+| `abot 周六下午三点提醒我写周报` | `plan.remind(id=..., time=... 15:00)` |
 | `abot 删除所有计划` | 拒绝（破坏性命令不在 NL allowlist）→ 提示用显式命令 |
 | `abot 创建一个计划` | `plan.add()`（无标题）→ 直接创建，标题默认 `新计划`，不追问 |
 | 引用一条计划消息后回复「这个计划完成了吗」 | 路由上下文含 `quoted_message`/`history`，解析出对应计划 ID |
-| `abot 1分钟后提醒我打字` | `plan.remind(time=…, title=打字)`：无需指定计划；系统匹配/自动创建任务与计划并挂提醒，不追问 |
+| `abot 1分钟后提醒我打字` | `plan.remind(time=…, title=打字)`：无需指定计划；系统在默认计划创建任务并挂提醒，不追问；提醒对象默认创建者 |
+| `abot 1分钟后提醒我打字，也通知 2222` | `plan.remind(time=…, title=打字, recipients=["2222"])`；无 recipients 时默认创建者 |
 
 ### 8.10 测试（NL 路由）
 
@@ -1060,6 +1104,8 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 中英文关键词均可完成添加/查询/状态变更（如 `abot 计划 添加` 与 `abot plan add` 等价）；
 - [ ] 回复语言支持中文与英文（auto 检测 + 显式设置）；
 - [ ] 计划与任务两级模型：任务必须属于计划，计划进度=已完成/应执行；
+- [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
+- [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；
 - [ ] 私聊白名单默认仅主人 `1782436063`；其他私聊用户被拒绝；
 - [ ] 群聊白名单可配置：命中允许、未命中静默；群内按 owner 隔离；
@@ -1069,7 +1115,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 **P1**
 
 - [ ] 设置一次性/周期提醒，到点由 AstrBot 主动推送（在扫描周期内）；
-- [ ] 提醒支持计划级与任务级；`until` 到期停止；
+- [ ] 提醒挂任务；无目标提醒自动在默认计划（`is_default=true`）创建任务并关联；提醒对象默认创建者，可指定其他用户/群；`until` 到期停止；
 - [ ] 计划/任务完成或取消后提醒自动取消不发送；
 - [ ] 重启后不丢提醒、不重复发送；
 - [ ] 错过宽限、发送失败重试上限行为符合 10.4；
@@ -1080,6 +1126,8 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 
 - [ ] AstrBot 已配置对话 provider；ABot 插件配置 schema 落地并能读取 `plan_llm_*` / `plan_*` 配置；
 - [ ] 自然语言“帮我建一个每周写周报的计划”能创建计划（中/英各测一条）；
+- [ ] 自然语言能抽取 5W+1H 字段并写入；缺字段不追问，`who` 默认创建者；
+- [ ] 自然语言提醒无目标时在默认计划创建任务并挂提醒，不追问“挂到哪个计划”；提醒对象默认创建者；
 - [ ] 自然语言“我有哪些任务逾期了 / which tasks are overdue”能返回任务列表；
 - [ ] 自然语言“这周五的周报写完了”能把对应任务置 done；
 - [ ] 多操作自然语言可拆分为多个 action 并按序执行；

@@ -106,10 +106,15 @@ class ReminderScheduler:
             return
 
         text = self.service.reminder_text(rem, target)
+        sessions = rem.get("recipient_sessions") or [rem.get("session")]
+        sessions = [s for s in sessions if s]
         try:
             if self.context is None:
                 raise RuntimeError("no AstrBot context")
-            await self.context.send_message(rem.get("session"), [Comp.Plain(text)])
+            if not sessions:
+                raise RuntimeError("no recipient session")
+            for session in sessions:
+                await self.context.send_message(session, [Comp.Plain(text)])
         except Exception as exc:
             rem["attempts"] = int(rem.get("attempts") or 0) + 1
             if rem["attempts"] >= self.settings.reminder_max_attempts:

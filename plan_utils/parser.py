@@ -139,8 +139,8 @@ def fields_to_args(namespace, fields, allowed=None):
     for key, value in fields:
         if allowed is not None and key not in allowed:
             raise PlanError("unknown_field", field=key)
-        if key == "tags":
-            args.setdefault("tags", []).extend(
+        if key in ("tags", "who", "recipients"):
+            args.setdefault(key, []).extend(
                 [piece.strip() for piece in value.split(",") if piece.strip()]
             )
         elif key == "priority":
@@ -215,13 +215,18 @@ def parse_command(namespace, text):
 
     if sub == "add":
         if namespace == "plan":
-            args = fields_to_args(namespace, fields, {"title", "due", "priority", "tags", "note"})
+            args = fields_to_args(
+                namespace,
+                fields,
+                {"title", "why", "what", "who", "when", "where", "how",
+                 "due", "priority", "tags", "note"},
+            )
             if "title" not in args or not str(args["title"]).strip():
                 # 标题缺省时由服务层使用默认标题，不要求用户补充
                 if head:
                     args["title"] = head
         else:
-            allowed = {"plan_id", "title", "due", "note"}
+            allowed = {"plan_id", "title", "what", "how", "who", "due", "note"}
             args = fields_to_args(namespace, fields, allowed)
             head_parts = head.split(None, 1)
             if not head_parts:
@@ -252,9 +257,10 @@ def parse_command(namespace, text):
 
     if sub == "edit":
         allowed = (
-            {"id", "title", "note", "due", "priority", "tags"}
+            {"id", "title", "why", "what", "who", "when", "where", "how",
+             "note", "due", "priority", "tags"}
             if namespace == "plan"
-            else {"id", "title", "note", "due"}
+            else {"id", "title", "what", "how", "who", "note", "due"}
         )
         args = fields_to_args(namespace, fields, allowed)
         args.setdefault("id", head.split(None, 1)[0] if head else "")
@@ -295,7 +301,9 @@ def parse_command(namespace, text):
 
     if sub == "remind":
         args = fields_to_args(
-            namespace, fields, {"repeat", "until", "time", "title", "id", "plan_id"}
+            namespace,
+            fields,
+            {"repeat", "until", "time", "title", "id", "plan_id", "recipients"},
         )
         if head:
             head_parts = head.split(None, 1)

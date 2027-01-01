@@ -83,6 +83,26 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(args["priority"], 2)
         self.assertEqual(args["tags"], ["work", "home"])
 
+    def test_parse_5w1h_fields(self):
+        sub, args = parse_command(
+            "plan",
+            "add 学英语 | 为什么=提升工作能力 | 做什么=能流利交流 | 谁=1782436063,2222 "
+            "| 何时=每天晚上 | 何地=家里 | 如何=每天背单词",
+        )
+        self.assertEqual(sub, "add")
+        self.assertEqual(args["why"], "提升工作能力")
+        self.assertEqual(args["what"], "能流利交流")
+        self.assertEqual(args["who"], ["1782436063", "2222"])
+        self.assertEqual(args["when"], "每天晚上")
+        self.assertEqual(args["where"], "家里")
+        self.assertEqual(args["how"], "每天背单词")
+        sub, args = parse_command(
+            "task", "add pl_000001 | 标题=第一周 | 目标=写初稿 | 过程=列大纲、写正文 | 谁=2222"
+        )
+        self.assertEqual(args["what"], "写初稿")
+        self.assertEqual(args["how"], "列大纲、写正文")
+        self.assertEqual(args["who"], ["2222"])
+
     def test_parse_task_add(self):
         sub, args = parse_command(
             "task", "add pl_000001 | 标题=第一周 | due=2027-01-05 | note=初稿"
@@ -311,6 +331,78 @@ class PlanCrudTest(BaseServiceTest):
         plan = list(self.store.all_plans().values())[0]
         self.assertEqual(plan["title"], "新计划")
 
+    def test_plan_add_5w1h_fields_and_defaults(self):
+        reply = self.service.handle(
+            "plan",
+            "add 学英语 | why=提升工作能力 | what=能流利交流 | who=1782436063,2222 "
+            "| when=每天晚上 | where=家里 | how=每天背单词",
+            self.ctx,
+        )
+        self.assertIn("已添加计划", reply)
+        plan = self.store.get_plan("pl_000001")
+        self.assertEqual(plan["why"], "提升工作能力")
+        self.assertEqual(plan["what"], "能流利交流")
+        self.assertEqual(plan["who"], ["1782436063", "2222"])
+        self.assertEqual(plan["when"], "每天晚上")
+        self.assertEqual(plan["where"], "家里")
+        self.assertEqual(plan["how"], "每天背单词")
+        self.assertNotIn("plan_type", plan)
+        self.assertFalse(plan["is_default"])
+        show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("为什么：提升工作能力", show)
+        self.assertIn("如何：每天背单词", show)
+
+    def test_plan_who_defaults_to_creator(self):
+        self.add_plan("add 默认负责人")
+        plan = self.store.get_plan("pl_000001")
+        self.assertEqual(plan["who"], ["1782436063"])
+
+    def test_plan_edit_5w_fields(self):
+        self.add_plan()
+        reply = self.service.handle(
+            "plan",
+            "edit pl_000001 | 为什么=原因 | 做什么=目标 | 谁=2222 "
+            "| 何时=明天 | 何地=办公室 | 如何=分三步",
+            self.ctx,
+        )
+        self.assertIn("已更新计划", reply)
+        plan = self.store.get_plan("pl_000001")
+        self.assertEqual(plan["why"], "原因")
+        self.assertEqual(plan["what"], "目标")
+        self.assertEqual(plan["who"], ["2222"])
+        self.assertEqual(plan["when"], "明天")
+        self.assertEqual(plan["where"], "办公室")
+        self.assertEqual(plan["how"], "分三步")
+
+    def test_task_what_how_who_fields(self):
+        self.add_plan()
+        reply = self.service.handle(
+            "task",
+            "add pl_000001 | 标题=任务一 | 目标=完成初稿 | 过程=先写大纲再写正文 | 谁=2222",
+            self.ctx,
+        )
+        self.assertIn("tk_000002", reply)
+        task = self.store.get_task("tk_000002")
+        self.assertEqual(task["what"], "完成初稿")
+        self.assertEqual(task["how"], "先写大纲再写正文")
+        self.assertEqual(task["who"], ["2222"])
+        show = self.service.handle("task", "show tk_000002", self.ctx)
+        self.assertIn("目标：完成初稿", show)
+        self.assertIn("过程：先写大纲再写正文", show)
+
+    def test_task_default_who_and_edit(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        task = self.store.get_task("tk_000002")
+        self.assertEqual(task["who"], ["1782436063"])
+        self.service.handle(
+            "task", "edit tk_000002 | 目标=新目标 | 过程=新过程 | 谁=abc", self.ctx
+        )
+        task = self.store.get_task("tk_000002")
+        self.assertEqual(task["what"], "新目标")
+        self.assertEqual(task["how"], "新过程")
+        self.assertEqual(task["who"], ["abc"])
+
     def test_plan_add_default_title_english(self):
         self.service.handle("plan", "lang en", self.ctx)
         reply = self.service.handle("plan", "add", self.ctx)
@@ -431,6 +523,8 @@ class ReminderTest(BaseServiceTest):
         self.assertEqual(rem["state"], "scheduled")
         self.assertEqual(rem["target_kind"], "task")
         self.assertTrue(rem["target_id"].startswith("tk_"))
+        self.assertEqual(rem["recipients"], ["1782436063"])
+        self.assertEqual(rem["recipient_sessions"], [self.ctx["session"]])
         reply = self.service.handle("plan", "unremind pl_000001", self.ctx)
         self.assertIn("已取消", reply)
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "cancelled")
@@ -445,31 +539,51 @@ class ReminderTest(BaseServiceTest):
         tasks = list(self.store.all_tasks().values())
         rems = list(self.store.all_reminders().values())
         self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0]["title"], "打字")
+        self.assertEqual(plans[0]["title"], "默认计划")
+        self.assertTrue(plans[0]["is_default"])
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["title"], "打字")
         self.assertEqual(tasks[0]["plan_id"], plans[0]["id"])
+        self.assertEqual(tasks[0]["what"], "打字")
         self.assertEqual(len(rems), 1)
         self.assertEqual(rems[0]["target_kind"], "task")
         self.assertEqual(rems[0]["target_id"], tasks[0]["id"])
+        self.assertEqual(rems[0]["subject"], "打字")
+        self.assertEqual(rems[0]["recipients"], ["1782436063"])
+        self.assertEqual(rems[0]["recipient_sessions"], [self.ctx["session"]])
 
-    def test_remind_without_target_reuses_existing_task(self):
+    def test_remind_without_target_creates_task_in_default_plan(self):
         self.service.handle(
             "plan", "remind | time=2027-01-01 13:00 | title=打字", self.ctx
         )
         reply = self.service.handle(
             "plan", "remind | time=2027-01-01 14:00 | title=打字", self.ctx
         )
-        self.assertIn("已添加提醒", reply)
+        self.assertIn("已创建任务", reply)
         self.assertEqual(len(self.store.all_plans()), 1)
-        self.assertEqual(len(self.store.all_tasks()), 1)
+        self.assertEqual(len(self.store.all_tasks()), 2)
         self.assertEqual(len(self.store.all_reminders()), 2)
 
     def test_remind_without_target_no_title_uses_default(self):
         reply = self.service.handle("plan", "remind | time=2027-01-01 13:00", self.ctx)
         self.assertIn("已创建计划", reply)
         plan = list(self.store.all_plans().values())[0]
-        self.assertEqual(plan["title"], "提醒")
+        self.assertEqual(plan["title"], "默认计划")
+        task = list(self.store.all_tasks().values())[0]
+        self.assertEqual(task["title"], "提醒")
+
+    def test_remind_custom_recipients(self):
+        reply = self.service.handle(
+            "plan",
+            "remind | time=2027-01-01 13:00 | title=吃药 | notify=2222,group:999",
+            self.ctx,
+        )
+        self.assertIn("已创建计划", reply)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["recipients"], ["2222", "group:999"])
+        self.assertIn("aiocqhttp:FriendMessage:2222", rem["recipient_sessions"])
+        self.assertIn("aiocqhttp:GroupMessage:999", rem["recipient_sessions"])
+        self.assertNotIn(self.ctx["session"], rem["recipient_sessions"])
 
     def test_remind_validation(self):
         self.add_plan()
@@ -737,9 +851,50 @@ class RouterTest(BaseServiceTest):
         self.assertIn("已创建计划", reply)
         self.assertEqual(len(self.store.all_plans()), 1)
         self.assertEqual(len(self.store.all_tasks()), 1)
+        plan = list(self.store.all_plans().values())[0]
+        self.assertEqual(plan["title"], "默认计划")
+        self.assertTrue(plan["is_default"])
         rem = list(self.store.all_reminders().values())[0]
         self.assertEqual(rem["target_kind"], "task")
+        self.assertEqual(rem["recipients"], ["1782436063"])
         self.assertIn("do NOT ask which plan", provider.calls[0]["system"])
+
+    def test_nl_plan_add_5w1h(self):
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "plan.add",
+                        "args": {
+                            "title": "学英语",
+                            "why": "升职需要",
+                            "what": "能流利开会",
+                            "when": "每晚",
+                            "where": "家里",
+                            "how": "背单词+口语练习",
+                        },
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language(
+                "帮我建个学英语的计划，因为升职需要，目标是能流利开会，每晚在家背单词练口语",
+                self.ctx,
+            )
+        )
+        self.assertIn("已添加计划", reply)
+        plan = list(self.store.all_plans().values())[0]
+        self.assertEqual(plan["why"], "升职需要")
+        self.assertEqual(plan["what"], "能流利开会")
+        self.assertEqual(plan["when"], "每晚")
+        self.assertEqual(plan["where"], "家里")
+        self.assertEqual(plan["how"], "背单词+口语练习")
+        self.assertEqual(plan["who"], ["1782436063"])
+        self.assertIn("5W+1H", provider.calls[0]["system"])
 
     def test_nl_provider_timeout_fallback(self):
         provider = SlowProvider()
@@ -818,6 +973,21 @@ class SchedulerTest(BaseServiceTest):
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "scheduled")
         asyncio.run(scheduler.scan_once(due))
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "missed")
+
+    def test_sends_to_custom_recipients(self):
+        self.add_plan()
+        self.service.handle(
+            "task", "add pl_000001 | 标题=吃药 | due=2027-01-03", self.ctx
+        )
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-02 09:00 | notify=2222", self.ctx
+        )
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        asyncio.run(scheduler.scan_once(datetime(2027, 1, 2, 9, 0, tzinfo=TZ)))
+        sessions = [session for session, _ in ctx.sent]
+        self.assertIn("aiocqhttp:FriendMessage:2222", sessions)
+        self.assertNotIn(self.ctx["session"], sessions)
 
     def test_monthly_clamp(self):
         self.add_plan()

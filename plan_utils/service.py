@@ -239,6 +239,7 @@ class PlanService:
             "import_schema": ("导入数据版本不受支持", "Unsupported import schema version"),
             "invalid_args": ("参数无效：{arg}", "Invalid argument: {arg}"),
             "unknown_command": ("未知命令：{command}", "Unknown command: {command}"),
+            "invalid_recipient": ("通知对象无效：{value}", "Invalid recipient: {value}"),
         }
         if code == "invalid_transition":
             params = dict(p)
@@ -302,6 +303,26 @@ class PlanService:
         if len(note) > self.settings.max_note_len:
             raise PlanError("note_too_long", max=self.settings.max_note_len)
         return note
+
+    def _check_text(self, value):
+        return self._check_note(str(value or "").strip())
+
+    def _parse_who(self, value, owner):
+        """5W 的 Who：默认创建者，可指定多个（逗号/数组）。"""
+        if value is None or value == "" or value == []:
+            return [owner]
+        if isinstance(value, str):
+            items = value.split(",")
+        elif isinstance(value, (list, tuple, set)):
+            items = list(value)
+        else:
+            items = [value]
+        out = []
+        for item in items:
+            who = str(item).strip()
+            if who and who not in out:
+                out.append(who)
+        return out or [owner]
 
     def _add_history(self, item, action, **extra):
         history = item.setdefault("history", [])
@@ -406,6 +427,12 @@ class PlanService:
         note = self._check_note(str(args.get("note") or ""))
         priority = self._priority(args.get("priority"))
         tags = self._tags(args.get("tags"))
+        why = self._check_text(args.get("why"))
+        what = self._check_text(args.get("what"))
+        who = self._parse_who(args.get("who"), owner)
+        when = self._check_text(args.get("when"))
+        where = self._check_text(args.get("where"))
+        how = self._check_text(args.get("how"))
         due_dt = parse_time(args["due"], self.tz, now) if str(args.get("due") or "").strip() else None
         with self.store.lock:
             self.store.ensure_writable()
@@ -416,6 +443,13 @@ class PlanService:
                 "session": self._session(ctx),
                 "title": title,
                 "note": note,
+                "why": why,
+                "what": what,
+                "who": who,
+                "when": when,
+                "where": where,
+                "how": how,
+                "is_default": False,
                 "status": "active",
                 "priority": priority,
                 "tags": tags,
@@ -555,6 +589,19 @@ class PlanService:
                 f"due {format_dt(plan.get('due_at'), self.tz)}  tags {', '.join(plan.get('tags') or []) or 'none'}"
             ),
         ]
+        for key, zh_label, en_label in (
+            ("why", "为什么", "Why"),
+            ("what", "做什么", "What"),
+            ("who", "谁", "Who"),
+            ("when", "何时", "When"),
+            ("where", "何地", "Where"),
+            ("how", "如何", "How"),
+        ):
+            value = plan.get(key)
+            if key == "who":
+                value = ", ".join(str(x) for x in (value or []))
+            if value:
+                lines.append(f"{zh_label}：{value}" if zh else f"{en_label}: {value}")
         if plan.get("note"):
             lines.append(("备注：" if zh else "Note: ") + str(plan["note"]))
         progress = self._plan_progress(plan["id"])
@@ -588,6 +635,13 @@ class PlanService:
             if "note" in args:
                 plan["note"] = self._check_note(str(args["note"]))
                 changed.append("note")
+            for key in ("why", "what", "when", "where", "how"):
+                if key in args:
+                    plan[key] = self._check_text(args[key])
+                    changed.append(key)
+            if "who" in args:
+                plan["who"] = self._parse_who(args["who"], owner)
+                changed.append("who")
             if "due" in args:
                 value = str(args.get("due") or "").strip()
                 plan["due_at"] = parse_time(value, self.tz, self.now()).isoformat() if value else None
@@ -904,6 +958,9 @@ class PlanService:
             )
         title = self._check_title(title)
         note = self._check_note(str(args.get("note") or ""))
+        what = self._check_text(args.get("what"))
+        how = self._check_text(args.get("how"))
+        who = self._parse_who(args.get("who"), owner)
         due_dt = parse_time(args["due"], self.tz, now) if str(args.get("due") or "").strip() else None
         with self.store.lock:
             self.store.ensure_writable()
@@ -915,6 +972,9 @@ class PlanService:
                 "session": self._session(ctx),
                 "title": title,
                 "note": note,
+                "what": what,
+                "how": how,
+                "who": who,
                 "status": "todo",
                 "due_at": due_dt.isoformat() if due_dt else None,
                 "blocked_reason": None,
@@ -993,6 +1053,16 @@ class PlanService:
         ]
         if plan:
             lines.append((f"所属计划：{plan.get('id')} {plan.get('title','')}" if zh else f"Plan: {plan.get('id')} {plan.get('title','')}"))
+        for key, zh_label, en_label in (
+            ("what", "目标", "What"),
+            ("how", "过程", "How"),
+            ("who", "谁", "Who"),
+        ):
+            value = task.get(key)
+            if key == "who":
+                value = ", ".join(str(x) for x in (value or []))
+            if value:
+                lines.append(f"{zh_label}：{value}" if zh else f"{en_label}: {value}")
         if task.get("note"):
             lines.append(("备注：" if zh else "Note: ") + str(task["note"]))
         if task.get("status") == "blocked" and task.get("blocked_reason"):
@@ -1019,6 +1089,13 @@ class PlanService:
             if "note" in args:
                 task["note"] = self._check_note(str(args["note"]))
                 changed.append("note")
+            for key in ("what", "how"):
+                if key in args:
+                    task[key] = self._check_text(args[key])
+                    changed.append(key)
+            if "who" in args:
+                task["who"] = self._parse_who(args["who"], owner)
+                changed.append("who")
             if "due" in args:
                 value = str(args.get("due") or "").strip()
                 task["due_at"] = parse_time(value, self.tz, self.now()).isoformat() if value else None
@@ -1142,14 +1219,22 @@ class PlanService:
         pool.sort(key=lambda i: str(i.get("created_at") or ""), reverse=True)
         return pool[0]
 
-    def _new_plan_record(self, title, ctx, now):
+    def _new_plan_record(self, title, ctx, now, is_default=False):
+        owner = self._owner(ctx)
         plan_id = self.store.next_id("pl_")
         plan = {
             "id": plan_id,
-            "owner_id": self._owner(ctx),
+            "owner_id": owner,
             "session": self._session(ctx),
             "title": title,
             "note": "",
+            "why": "",
+            "what": "",
+            "who": [owner],
+            "when": "",
+            "where": "",
+            "how": "",
+            "is_default": bool(is_default),
             "status": "active",
             "priority": 3,
             "tags": [],
@@ -1164,15 +1249,19 @@ class PlanService:
         self.store.put_plan(plan)
         return plan
 
-    def _new_task_record(self, plan, title, ctx, now, due_dt=None):
+    def _new_task_record(self, plan, title, ctx, now, due_dt=None, what=""):
+        owner = self._owner(ctx)
         task_id = self.store.next_id("tk_")
         task = {
             "id": task_id,
             "plan_id": plan["id"],
-            "owner_id": self._owner(ctx),
+            "owner_id": owner,
             "session": self._session(ctx),
             "title": title,
             "note": "",
+            "what": str(what or ""),
+            "how": "",
+            "who": [owner],
             "status": "todo",
             "due_at": due_dt.isoformat() if due_dt else None,
             "blocked_reason": None,
@@ -1186,6 +1275,18 @@ class PlanService:
         self.store.put_task(task)
         return task
 
+    def _get_or_create_default_plan(self, ctx, lang, now):
+        owner = self._owner(ctx)
+        for plan in self.store.all_plans().values():
+            if (
+                str(plan.get("owner_id")) == owner
+                and plan.get("is_default")
+                and plan.get("status") in OPEN_PLAN_STATUSES
+            ):
+                return plan, False
+        title = "默认计划" if lang == "zh" else "Default plan"
+        return self._new_plan_record(title, ctx, now, is_default=True), True
+
     def _task_for_plan_reminder(self, plan, title, ctx, now, fire_dt):
         tasks = self._open_tasks(self._owner(ctx), plan["id"])
         title = str(title or "").strip()
@@ -1193,13 +1294,21 @@ class PlanService:
             match = self._match_by_title(tasks, title)
             if match is not None:
                 return match, False
-            return self._new_task_record(plan, title, ctx, now, due_dt=fire_dt), True
+            return (
+                self._new_task_record(plan, title, ctx, now, due_dt=fire_dt, what=title),
+                True,
+            )
         if tasks:
             tasks.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
             return tasks[0], False
         return (
             self._new_task_record(
-                plan, str(plan.get("title") or "task"), ctx, now, due_dt=fire_dt
+                plan,
+                str(plan.get("title") or "task"),
+                ctx,
+                now,
+                due_dt=fire_dt,
+                what=str(plan.get("title") or ""),
             ),
             True,
         )
@@ -1225,8 +1334,6 @@ class PlanService:
                 raise PlanError("target_closed", id=target_id)
             return task, None, False
 
-        default_title = "提醒" if lang == "zh" else "Reminder"
-        title = raw_title or default_title
         plan_id = str(args.get("plan_id") or "").strip()
         if plan_id:
             plan = self._owned_plan(plan_id, owner)
@@ -1237,27 +1344,63 @@ class PlanService:
             )
             return task, None, created
 
-        if raw_title:
-            match = self._match_by_title(self._open_tasks(owner), raw_title)
-            if match is not None:
-                return match, None, False
-            plan_matches = [
-                p for p in self.store.all_plans().values()
-                if str(p.get("owner_id")) == owner
-                and p.get("status") in OPEN_PLAN_STATUSES
-            ]
-            plan = self._match_by_title(plan_matches, raw_title)
-            if plan is not None:
-                task, created = self._task_for_plan_reminder(
-                    plan, raw_title, ctx, now, fire_dt
-                )
-                return task, None, created
-
-        plan = self._new_plan_record(title, ctx, now)
-        task, _created = self._task_for_plan_reminder(
-            plan, title, ctx, now, fire_dt
+        # 默认：在“默认计划”下创建一个任务并关联提醒（不追问、不猜现有计划）
+        plan, plan_created = self._get_or_create_default_plan(ctx, lang, now)
+        title = raw_title or ("提醒" if lang == "zh" else "Reminder")
+        task = self._new_task_record(
+            plan, title, ctx, now, due_dt=fire_dt, what=title
         )
-        return task, plan, True
+        return task, (plan if plan_created else None), True
+
+    def _resolve_recipients(self, value, ctx, owner):
+        """提醒对象：默认创建者；支持用户/群 ID 或完整会话字符串。"""
+        session = self._session(ctx)
+        raw = []
+        if isinstance(value, str):
+            raw = [p.strip() for p in value.split(",") if p.strip()]
+        elif value:
+            raw = [str(p).strip() for p in value if str(p).strip()]
+        if not raw:
+            raw = [owner]
+        platform = session.split(":", 1)[0] if ":" in str(session) else ""
+        recipients = []
+        sessions = []
+        for token in raw:
+            token = str(token).strip()
+            if not token:
+                continue
+            if token.count(":") >= 2:
+                recipients.append(token)
+                if token not in sessions:
+                    sessions.append(token)
+                continue
+            prefix = ""
+            ident = token
+            if ":" in token:
+                prefix, ident = token.split(":", 1)
+                prefix = prefix.strip().lower()
+                ident = ident.strip()
+            if not ident:
+                continue
+            if token == owner and session:
+                target_session = session
+            elif prefix in ("group", "群", "群组"):
+                target_session = f"{platform}:GroupMessage:{ident}" if platform else ""
+            else:
+                target_session = f"{platform}:FriendMessage:{ident}" if platform else ""
+            if not target_session:
+                if token == owner:
+                    target_session = session or ""
+                else:
+                    raise PlanError("invalid_recipient", value=token)
+            recipients.append(token)
+            if target_session and target_session not in sessions:
+                sessions.append(target_session)
+        if not recipients:
+            recipients = [owner]
+            if session and session not in sessions:
+                sessions.insert(0, session)
+        return recipients, sessions
 
     def _remind_add(self, args, ctx, lang):
         owner = self._owner(ctx)
@@ -1287,13 +1430,19 @@ class PlanService:
             ])
             if scheduled >= self.settings.max_reminders_per_item:
                 raise PlanError("reminder_limit", max=self.settings.max_reminders_per_item)
+            recipients, recipient_sessions = self._resolve_recipients(
+                args.get("recipients"), ctx, owner
+            )
             rid = self.store.next_id("rm_")
             rem = {
                 "id": rid,
                 "target_id": task["id"],
                 "target_kind": "task",
+                "subject": str(task.get("title") or ""),
                 "owner_id": owner,
                 "session": self._session(ctx),
+                "recipients": recipients,
+                "recipient_sessions": recipient_sessions,
                 "fire_at": fire_dt.isoformat(),
                 "fire_at_ts": fire_dt.timestamp(),
                 "repeat": repeat,
@@ -1402,7 +1551,7 @@ class PlanService:
 
     def reminder_text(self, rem, target):
         lang = rem.get("lang") if rem.get("lang") in ("zh", "en") else "zh"
-        title = str(target.get("title", ""))
+        title = str(rem.get("subject") or target.get("title", ""))
         due = format_dt(target.get("due_at"), self.tz) if target.get("due_at") else None
         if rem.get("target_kind") == "plan":
             if lang == "zh":
