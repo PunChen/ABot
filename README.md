@@ -108,7 +108,15 @@ abot 这周五的周报写完了，进展顺利
 
 ### 提醒
 
-`abot plan remind <目标ID> <时间> [| every=none|daily|weekly|monthly | until=YYYY-MM-DD]`；到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。时间支持 `YYYY-MM-DD [HH:MM]`、`今天/明天/today/tomorrow`、`+Nd`。目标可以是计划（`pl_*`）或任务（`tk_*`）。
+提醒是**任务的执行监督**：新提醒挂在任务上；支持直接说时间/事项而不用指定计划，系统会按标题匹配已有任务，匹配不到就自动创建“计划 + 任务 + 提醒”，不追问挂在哪个计划。
+
+```
+abot 1分钟后提醒我打字
+abot plan remind tk_000002 2027-01-02 09:00 | every=daily
+abot plan remind | time=23:21 | title=打字
+```
+
+到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。时间支持 `YYYY-MM-DD [HH:MM]`、`HH:MM`（今日）、`今天/明天/today/tomorrow`、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）。目标可以是任务（`tk_*`）；传计划 ID（`pl_*`）时会自动选用/创建其下任务。
 
 ### 数据文件
 

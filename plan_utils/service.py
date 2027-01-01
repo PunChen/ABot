@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from astrbot.api import logger
 
+from ..lang_utils import text as text_utils
 from .commands import (
     COMMANDS,
     FIELD_ALIASES,
@@ -1115,16 +1116,152 @@ class PlanService:
             if rem.get("target_id") in ids and rem.get("state") == "scheduled":
                 rem["state"] = "cancelled"
 
+    def _open_tasks(self, owner, plan_id=None):
+        return [
+            t for t in self.store.all_tasks().values()
+            if str(t.get("owner_id")) == owner
+            and t.get("status") in OPEN_TASK_STATUSES
+            and (plan_id is None or t.get("plan_id") == plan_id)
+        ]
+
+    def _match_by_title(self, items, title):
+        norm = text_utils.normalize(title)
+        if not norm:
+            return None
+        exact = [i for i in items if text_utils.normalize(i.get("title")) == norm]
+        if exact:
+            pool = exact
+        else:
+            pool = [
+                i for i in items
+                if norm in text_utils.normalize(i.get("title"))
+                or text_utils.normalize(i.get("title")) in norm
+            ]
+        if not pool:
+            return None
+        pool.sort(key=lambda i: str(i.get("created_at") or ""), reverse=True)
+        return pool[0]
+
+    def _new_plan_record(self, title, ctx, now):
+        plan_id = self.store.next_id("pl_")
+        plan = {
+            "id": plan_id,
+            "owner_id": self._owner(ctx),
+            "session": self._session(ctx),
+            "title": title,
+            "note": "",
+            "status": "active",
+            "priority": 3,
+            "tags": [],
+            "due_at": None,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+            "completed_at": None,
+            "source": self._source(ctx),
+            "history": [],
+        }
+        self._add_history(plan, "created")
+        self.store.put_plan(plan)
+        return plan
+
+    def _new_task_record(self, plan, title, ctx, now, due_dt=None):
+        task_id = self.store.next_id("tk_")
+        task = {
+            "id": task_id,
+            "plan_id": plan["id"],
+            "owner_id": self._owner(ctx),
+            "session": self._session(ctx),
+            "title": title,
+            "note": "",
+            "status": "todo",
+            "due_at": due_dt.isoformat() if due_dt else None,
+            "blocked_reason": None,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+            "completed_at": None,
+            "source": self._source(ctx),
+            "history": [],
+        }
+        self._add_history(task, "created")
+        self.store.put_task(task)
+        return task
+
+    def _task_for_plan_reminder(self, plan, title, ctx, now, fire_dt):
+        tasks = self._open_tasks(self._owner(ctx), plan["id"])
+        title = str(title or "").strip()
+        if title:
+            match = self._match_by_title(tasks, title)
+            if match is not None:
+                return match, False
+            return self._new_task_record(plan, title, ctx, now, due_dt=fire_dt), True
+        if tasks:
+            tasks.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
+            return tasks[0], False
+        return (
+            self._new_task_record(
+                plan, str(plan.get("title") or "task"), ctx, now, due_dt=fire_dt
+            ),
+            True,
+        )
+
+    def _resolve_reminder_target(self, args, ctx, lang, now, fire_dt):
+        owner = self._owner(ctx)
+        target_id = str(args.get("id") or "").strip()
+        raw_title = str(args.get("title") or "").strip()
+        if target_id:
+            if target_id.startswith("pl_"):
+                plan = self._owned_plan(target_id, owner)
+                if plan.get("status") in ("done", "cancelled"):
+                    raise PlanError("target_closed", id=target_id)
+                task, created = self._task_for_plan_reminder(
+                    plan, raw_title, ctx, now, fire_dt
+                )
+                return task, None, created
+            task = self._owned_task(target_id, owner)
+            plan = self.store.get_plan(task.get("plan_id"))
+            if task.get("status") in ("done", "cancelled") or (
+                plan is not None and plan.get("status") in ("done", "cancelled")
+            ):
+                raise PlanError("target_closed", id=target_id)
+            return task, None, False
+
+        default_title = "提醒" if lang == "zh" else "Reminder"
+        title = raw_title or default_title
+        plan_id = str(args.get("plan_id") or "").strip()
+        if plan_id:
+            plan = self._owned_plan(plan_id, owner)
+            if plan.get("status") not in OPEN_PLAN_STATUSES:
+                raise PlanError("target_closed", id=plan_id)
+            task, created = self._task_for_plan_reminder(
+                plan, raw_title, ctx, now, fire_dt
+            )
+            return task, None, created
+
+        if raw_title:
+            match = self._match_by_title(self._open_tasks(owner), raw_title)
+            if match is not None:
+                return match, None, False
+            plan_matches = [
+                p for p in self.store.all_plans().values()
+                if str(p.get("owner_id")) == owner
+                and p.get("status") in OPEN_PLAN_STATUSES
+            ]
+            plan = self._match_by_title(plan_matches, raw_title)
+            if plan is not None:
+                task, created = self._task_for_plan_reminder(
+                    plan, raw_title, ctx, now, fire_dt
+                )
+                return task, None, created
+
+        plan = self._new_plan_record(title, ctx, now)
+        task, _created = self._task_for_plan_reminder(
+            plan, title, ctx, now, fire_dt
+        )
+        return task, plan, True
+
     def _remind_add(self, args, ctx, lang):
         owner = self._owner(ctx)
         now = self.now()
-        kind, target = self._reminder_target(args.get("id"), owner)
-        if target.get("status") in ("done", "cancelled"):
-            raise PlanError("target_closed", id=target["id"])
-        if kind == "task":
-            plan = self.store.get_plan(target.get("plan_id"))
-            if plan and plan.get("status") in ("done", "cancelled"):
-                raise PlanError("target_closed", id=target["id"])
         time_value = str(args.get("time") or "").strip()
         if not time_value:
             raise PlanError("usage", namespace="plan", sub="remind")
@@ -1138,19 +1275,23 @@ class PlanService:
         until_dt = parse_until(args.get("until"), self.tz, now) if args.get("until") else None
         if until_dt is not None and fire_dt > until_dt:
             raise PlanError("invalid_until")
-        scheduled = len([
-            r for r in self.store.all_reminders().values()
-            if r.get("target_id") == target["id"] and r.get("state") == "scheduled"
-        ])
-        if scheduled >= self.settings.max_reminders_per_item:
-            raise PlanError("reminder_limit", max=self.settings.max_reminders_per_item)
         with self.store.lock:
             self.store.ensure_writable()
+            task, created_plan, created_task = self._resolve_reminder_target(
+                args, ctx, lang, now, fire_dt
+            )
+            scheduled = len([
+                r for r in self.store.all_reminders().values()
+                if r.get("target_id") == task["id"]
+                and r.get("state") == "scheduled"
+            ])
+            if scheduled >= self.settings.max_reminders_per_item:
+                raise PlanError("reminder_limit", max=self.settings.max_reminders_per_item)
             rid = self.store.next_id("rm_")
             rem = {
                 "id": rid,
-                "target_id": target["id"],
-                "target_kind": kind,
+                "target_id": task["id"],
+                "target_kind": "task",
                 "owner_id": owner,
                 "session": self._session(ctx),
                 "fire_at": fire_dt.isoformat(),
@@ -1165,13 +1306,48 @@ class PlanService:
             }
             self.store.put_reminder(rem)
             self.store.save()
+        repeat_name = REPEAT_NAMES[repeat][0 if lang == "zh" else 1]
+        if created_plan is not None:
+            if lang == "zh":
+                return (
+                    f"已创建计划 {created_plan['id']}、任务 {task['id']}，并设置提醒 {rid}："
+                    f"{task['title']} 于 {format_dt(fire_dt)}（{repeat_name}）"
+                )
+            return (
+                f"Plan {created_plan['id']} and task {task['id']} created, reminder {rid} set: "
+                f"{task['title']} at {format_dt(fire_dt)} ({repeat_name})"
+            )
+        if created_task:
+            if lang == "zh":
+                return (
+                    f"已创建任务 {task['id']}（计划 {task['plan_id']}）并设置提醒 {rid}："
+                    f"{task['title']} 于 {format_dt(fire_dt)}（{repeat_name}）"
+                )
+            return (
+                f"Task {task['id']} (plan {task['plan_id']}) created and reminder {rid} set: "
+                f"{task['title']} at {format_dt(fire_dt)} ({repeat_name})"
+            )
         if lang == "zh":
-            return f"已添加提醒 {rid}：{target['id']} 于 {format_dt(fire_dt)}（{REPEAT_NAMES[repeat][0]}）"
-        return f"Reminder {rid} added: {target['id']} at {format_dt(fire_dt)} ({REPEAT_NAMES[repeat][1]})"
+            return (
+                f"已添加提醒 {rid}：{task['id']} {task['title']} 于 "
+                f"{format_dt(fire_dt)}（{repeat_name}）"
+            )
+        return (
+            f"Reminder {rid} added: {task['id']} {task['title']} at "
+            f"{format_dt(fire_dt)} ({repeat_name})"
+        )
 
     def _unremind(self, args, ctx, lang):
         owner = self._owner(ctx)
-        _kind, target = self._reminder_target(args.get("id"), owner)
+        target_id = str(args.get("id") or "").strip()
+        if target_id.startswith("pl_"):
+            plan = self._owned_plan(target_id, owner)
+            ids = {plan["id"]} | {t["id"] for t in self._tasks_of_plan(plan["id"])}
+        elif target_id.startswith("tk_"):
+            task = self._owned_task(target_id, owner)
+            ids = {task["id"]}
+        else:
+            raise PlanError("not_found", id=target_id)
         reminder_id = str(args.get("reminder_id") or "").strip()
         with self.store.lock:
             self.store.ensure_writable()
@@ -1181,7 +1357,7 @@ class PlanService:
                 if (
                     rem is None
                     or str(rem.get("owner_id")) != owner
-                    or rem.get("target_id") != target["id"]
+                    or rem.get("target_id") not in ids
                 ):
                     raise PlanError("reminder_not_found", id=reminder_id)
                 if rem.get("state") == "scheduled":
@@ -1189,7 +1365,11 @@ class PlanService:
                     count = 1
             else:
                 for rem in self.store.all_reminders().values():
-                    if rem.get("target_id") == target["id"] and rem.get("state") == "scheduled":
+                    if (
+                        str(rem.get("owner_id")) == owner
+                        and rem.get("target_id") in ids
+                        and rem.get("state") == "scheduled"
+                    ):
                         rem["state"] = "cancelled"
                         count += 1
             if count:
@@ -1197,8 +1377,8 @@ class PlanService:
         if count == 0:
             return "没有可取消的提醒" if lang == "zh" else "No scheduled reminders"
         if lang == "zh":
-            return f"已取消 {count} 条提醒：{target['id']}"
-        return f"Cancelled {count} reminder(s): {target['id']}"
+            return f"已取消 {count} 条提醒：{target_id}"
+        return f"Cancelled {count} reminder(s): {target_id}"
 
     def _reminder_line(self, rem, lang):
         zh = lang == "zh"

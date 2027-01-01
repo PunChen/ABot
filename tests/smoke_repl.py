@@ -80,6 +80,11 @@ def main():
     check("plan-pause", process_event("计划 暂停 pl_000001"), "暂停")
     check("plan-resume", process_event("计划 继续 pl_000001"), "进行中")
     check("plan-del", process_event("计划 删除 pl_000001"), "已删除计划")
+    check(
+        "plan-remind-auto",
+        process_event("plan remind | time=+10m | title=打字"),
+        "已创建计划",
+    )
 
     print()
     if failures:

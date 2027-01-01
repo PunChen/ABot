@@ -113,6 +113,24 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(sub, "unremind")
         self.assertEqual(args["id"], "pl_000001")
 
+    def test_parse_remind_without_target(self):
+        sub, args = parse_command(
+            "plan", "remind | time=2027-01-02 09:00 | title=打字"
+        )
+        self.assertEqual(sub, "remind")
+        self.assertEqual(args["time"], "2027-01-02 09:00")
+        self.assertEqual(args["title"], "打字")
+        self.assertNotIn("id", args)
+        sub, args = parse_command("plan", "remind 23:21 | title=打字")
+        self.assertEqual(args["time"], "23:21")
+        self.assertEqual(args["title"], "打字")
+
+    def test_relative_minutes_hours(self):
+        now = datetime(2027, 1, 1, 12, 0, tzinfo=TZ)
+        self.assertEqual(parse_time("+1m", TZ, now), now + timedelta(minutes=1))
+        self.assertEqual(parse_time("+2h", TZ, now), now + timedelta(hours=2))
+        self.assertEqual(parse_time("+30分钟", TZ, now), now + timedelta(minutes=30))
+
     def test_parse_edit_and_done_note(self):
         sub, args = parse_command("plan", "编辑 pl_000001 | 备注=更新备注")
         self.assertEqual((sub, args["note"]), ("edit", "更新备注"))
@@ -407,13 +425,51 @@ class ReminderTest(BaseServiceTest):
     def test_remind_and_unremind(self):
         self.add_plan()
         reply = self.service.handle("plan", "remind pl_000001 2027-01-02 09:00 | every=daily", self.ctx)
-        self.assertIn("已添加提醒", reply)
+        self.assertIn("并设置提醒", reply)
         rem = list(self.store.all_reminders().values())[0]
         self.assertEqual(rem["repeat"], "daily")
         self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["target_kind"], "task")
+        self.assertTrue(rem["target_id"].startswith("tk_"))
         reply = self.service.handle("plan", "unremind pl_000001", self.ctx)
         self.assertIn("已取消", reply)
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "cancelled")
+
+    def test_remind_without_target_auto_creates_plan_and_task(self):
+        reply = self.service.handle(
+            "plan", "remind | time=2027-01-01 13:00 | title=打字", self.ctx
+        )
+        self.assertIn("已创建计划", reply)
+        self.assertIn("提醒", reply)
+        plans = list(self.store.all_plans().values())
+        tasks = list(self.store.all_tasks().values())
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["title"], "打字")
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["title"], "打字")
+        self.assertEqual(tasks[0]["plan_id"], plans[0]["id"])
+        self.assertEqual(len(rems), 1)
+        self.assertEqual(rems[0]["target_kind"], "task")
+        self.assertEqual(rems[0]["target_id"], tasks[0]["id"])
+
+    def test_remind_without_target_reuses_existing_task(self):
+        self.service.handle(
+            "plan", "remind | time=2027-01-01 13:00 | title=打字", self.ctx
+        )
+        reply = self.service.handle(
+            "plan", "remind | time=2027-01-01 14:00 | title=打字", self.ctx
+        )
+        self.assertIn("已添加提醒", reply)
+        self.assertEqual(len(self.store.all_plans()), 1)
+        self.assertEqual(len(self.store.all_tasks()), 1)
+        self.assertEqual(len(self.store.all_reminders()), 2)
+
+    def test_remind_without_target_no_title_uses_default(self):
+        reply = self.service.handle("plan", "remind | time=2027-01-01 13:00", self.ctx)
+        self.assertIn("已创建计划", reply)
+        plan = list(self.store.all_plans().values())[0]
+        self.assertEqual(plan["title"], "提醒")
 
     def test_remind_validation(self):
         self.add_plan()
@@ -467,7 +523,7 @@ class ExportImportTest(BaseServiceTest):
         self.assertIn("pl_000001", self.store.all_plans())
         self.assertEqual(self.store.get_task("tk_000002")["plan_id"], "pl_000001")
         self.assertEqual(
-            list(self.store.all_reminders().values())[0]["target_id"], "pl_000001"
+            list(self.store.all_reminders().values())[0]["target_id"], "tk_000002"
         )
 
     def test_import_bad_json_and_schema(self):
@@ -660,6 +716,30 @@ class RouterTest(BaseServiceTest):
         self.assertIn("每日阅读", prompt)
         self.assertIn("刚才那个计划是什么", prompt)
         self.assertIn("quoted_message", prompt)
+
+    def test_nl_reminder_without_plan_auto_creates(self):
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "plan.remind",
+                        "args": {"title": "打字", "time": "2027-01-01 13:00"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language("1分钟后提醒我打字", self.ctx)
+        )
+        self.assertIn("已创建计划", reply)
+        self.assertEqual(len(self.store.all_plans()), 1)
+        self.assertEqual(len(self.store.all_tasks()), 1)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["target_kind"], "task")
+        self.assertIn("do NOT ask which plan", provider.calls[0]["system"])
 
     def test_nl_provider_timeout_fallback(self):
         provider = SlowProvider()

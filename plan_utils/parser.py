@@ -17,6 +17,8 @@ from .errors import PlanError
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TIME_RE = re.compile(r"^\d{1,2}:\d{2}$")
 _REL_RE = re.compile(r"^\+(\d+)\s*(?:d|天)$", re.I)
+_REL_MIN_RE = re.compile(r"^\+(\d+)\s*(?:m|min|分钟|分)$", re.I)
+_REL_HOUR_RE = re.compile(r"^\+(\d+)\s*(?:h|hour|小时)$", re.I)
 
 
 def to_end_of_day(day, tz):
@@ -39,6 +41,20 @@ def parse_time(value, tz, now, allow_time_only=False):
         except ValueError:
             raise PlanError("invalid_time", value=raw)
         return to_end_of_day(now.date() + timedelta(days=days), tz)
+    match = _REL_MIN_RE.match(raw)
+    if match:
+        try:
+            minutes = int(match.group(1))
+        except ValueError:
+            raise PlanError("invalid_time", value=raw)
+        return now + timedelta(minutes=minutes)
+    match = _REL_HOUR_RE.match(raw)
+    if match:
+        try:
+            hours = int(match.group(1))
+        except ValueError:
+            raise PlanError("invalid_time", value=raw)
+        return now + timedelta(hours=hours)
     if _DATE_RE.match(raw):
         try:
             day = datetime.strptime(raw, "%Y-%m-%d").date()
@@ -278,16 +294,25 @@ def parse_command(namespace, text):
         return sub, args
 
     if sub == "remind":
-        head_parts = head.split(None, 1)
-        if not head_parts:
+        args = fields_to_args(
+            namespace, fields, {"repeat", "until", "time", "title", "id", "plan_id"}
+        )
+        if head:
+            head_parts = head.split(None, 1)
+            first = head_parts[0]
+            rest = head_parts[1].strip() if len(head_parts) > 1 else ""
+            if first.lower().startswith(("pl_", "tk_")):
+                args.setdefault("id", first)
+                if rest and "time" not in args:
+                    args["time"] = rest
+                elif rest and "title" not in args:
+                    args["title"] = rest
+            elif "time" in args:
+                args.setdefault("title", head)
+            else:
+                args["time"] = head
+        if not str(args.get("time") or "").strip():
             raise PlanError("usage", namespace=namespace, sub=sub)
-        args = {"id": head_parts[0]}
-        if len(head_parts) > 1:
-            args["time"] = head_parts[1].strip()
-        field_args = fields_to_args(namespace, fields, {"repeat", "until", "time"})
-        args.update(field_args)
-        _require(args, "id", namespace, sub)
-        _require(args, "time", namespace, sub)
         return sub, args
 
     if sub == "unremind":

@@ -76,7 +76,7 @@ flowchart LR
 |---|---|
 | **计划（plan）** | **整体计划/目标**（如“每周写周报”“雅思备考”），ID 前缀 `pl_`；可设置整体截止时间、优先级、标签 |
 | **任务（task）** | **计划每一次的实际执行**（如“本周一写周报”“12 月第 1 次模拟考”），ID 前缀 `tk_`；必须属于某个计划 |
-| reminder（提醒） | 关联计划或任务的一次性/周期触发条目，ID 前缀 `rm_` |
+| reminder（提醒） | **任务执行的监督方式**：挂在任务上的一次性/周期触发条目，ID 前缀 `rm_`；旧数据的计划级提醒仍可兼容读取/调度，但新创建的提醒始终挂到任务 |
 | owner | 创建者用户 ID（私聊/群聊均为 `event.get_sender_id()`） |
 | session | 提醒投递目标（`event.unified_msg_origin`） |
 | 进度 | 计划派生指标：已完成任务数 / 应执行任务数（排除已取消任务）；无任务时显示 `—` |
@@ -91,6 +91,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 ```
 
 - **任务不允许脱离计划独立存在**：`task add` 必须给出 `<plan_id>`；
+- **提醒是任务的执行监督**：新提醒始终挂到任务；若用户只说了“1分钟后提醒我打字”这类没有目标的内容，按标题自动匹配已有任务/计划，匹配不到则自动创建“计划 + 任务 + 提醒”，不追问“挂到哪个计划”；
 - 计划删除 → 其全部任务与提醒级联删除；任务删除 → 其提醒级联删除；
 - 计划完成/取消 → 该计划及其任务的所有待触发提醒自动置 `cancelled`；任务保持原状态供查看。
 
@@ -244,7 +245,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 
 | 字段 | 说明 |
 |---|---|
-| `target_id` / `target_kind` | 目标 ID 及类型（`plan` \| `task`），由 ID 前缀决定 |
+| `target_id` / `target_kind` | 目标 ID 及类型：**新创建提醒的 `target_kind` 固定为 `task`**（传入计划 ID 时自动选用/创建其下任务）；旧数据中的 `plan` 目标保留兼容 |
 | `owner_id` / `session` | 冗余存储，便于扫描与审计；取自目标项 |
 | `fire_at` / `fire_at_ts` | ISO 8601 带偏移 / UTC epoch 秒（扫描用） |
 | `repeat` | `none` \| `daily` \| `weekly` \| `monthly` |
@@ -523,14 +524,18 @@ abot 计划 语言 中文
 ```
 abot plan remind <目标ID> <时间> [| every=<周期> | until=<日期>]
 abot 计划 提醒 <目标ID> <时间> [| 周期=每周 | 直到=2027-01-01]
+abot plan remind | time=<时间> | title=<标题> [| plan=<计划ID>]
+abot 计划 提醒 | 时间=23:21 | 标题=打字
 abot plan unremind <目标ID> [| rm=<提醒ID>]
 abot 计划 取消提醒 <目标ID>
 ```
 
-- `<目标ID>` 可为 `pl_*`（计划级提醒）或 `tk_*`（任务级提醒）；目标须属于当前用户且存在；
-- `task remind` / `任务 提醒` 与 `plan remind` 等价（按 ID 前缀定位目标）；
+- 带 `<目标ID>`：`pl_*` 时选用/创建其下任务并挂提醒；`tk_*` 时直接挂到该任务（旧计划级提醒兼容读取/调度，新提醒一律 task 级）；
+- 不带目标：按 `title` 自动匹配已有未完成任务 → 未命中则匹配进行中的计划并在其下创建任务 → 仍未命中则自动创建计划 + 任务 + 提醒；不追问“挂到哪个计划”；
+- `task remind` / `任务 提醒` 与 `plan remind` 等价；
+- 时间支持绝对时间、`HH:MM`（今日）、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）等；
 - 每目标最多 5 条提醒；超过报错；
-- `unremind` 不指定 `rm=` 时取消该目标全部 `scheduled` 提醒。
+- `unremind` 对计划目标会取消该计划及其任务上的待触发提醒；不指定 `rm=` 时取消全部 `scheduled` 提醒。
 
 ### 7.9 导出/导入/复盘（P1）
 
@@ -638,7 +643,7 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `task.start` / `task.block` / `task.unblock` | 任务状态 | id, reason? |
 | `task.done` / `task.cancel` / `task.reopen` | 任务状态 | id, note? |
 | `task.edit` | 修改任务 | id, title?/note?/due? |
-| `plan.remind` / `plan.unremind` | 计划/任务提醒 | id, time?, every?, until?, rm? |
+| `plan.remind` / `plan.unremind` | 任务提醒（监督执行；可只给标题/时间，自动匹配或创建任务与计划） | id?, time, title?, plan_id?, repeat?, until?, reminder_id? |
 | `plan.review` | 复盘统计 | view? |
 | `plan.lang` | 设置语言 | lang |
 
@@ -707,6 +712,7 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `abot 删除所有计划` | 拒绝（破坏性命令不在 NL allowlist）→ 提示用显式命令 |
 | `abot 创建一个计划` | `plan.add()`（无标题）→ 直接创建，标题默认 `新计划`，不追问 |
 | 引用一条计划消息后回复「这个计划完成了吗」 | 路由上下文含 `quoted_message`/`history`，解析出对应计划 ID |
+| `abot 1分钟后提醒我打字` | `plan.remind(time=…, title=打字)`：无需指定计划；系统匹配/自动创建任务与计划并挂提醒，不追问 |
 
 ### 8.10 测试（NL 路由）
 
