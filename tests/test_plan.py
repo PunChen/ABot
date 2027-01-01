@@ -1307,6 +1307,27 @@ class RouterTest(BaseServiceTest):
         self.assertEqual(plan["who"], ["1782436063"])
         self.assertIn("5W+1H", provider.calls[0]["system"])
 
+    def test_nl_batch_create_multiple_plans(self):
+        response = json.dumps(
+            {
+                "confidence": 0.95,
+                "actions": [
+                    {"command": "plan.add", "args": {"title": "计划A"}},
+                    {"command": "plan.add", "args": {"title": "计划B"}},
+                    {"command": "plan.add", "args": {"title": "计划C"}},
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language("帮我建三个计划：计划A、计划B、计划C", self.ctx)
+        )
+        plans = list(self.store.all_plans().values())
+        self.assertEqual(len(plans), 3)
+        self.assertEqual({p["title"] for p in plans}, {"计划A", "计划B", "计划C"})
+        self.assertEqual(reply.count("已添加计划"), 3)
+
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(
             {
