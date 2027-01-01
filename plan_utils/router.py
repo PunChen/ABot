@@ -62,6 +62,10 @@ class PlanRouter:
             "default plan (pl_000000); do not ask which plan.\n"
             "- The default plan (pl_000000) is hidden from plan list and cannot be edited/deleted. "
             "Its temporary tasks/reminders are still visible in task list/show and plan.reminders.\n"
+            "- Plans support sub-plans via parent_plan_id. When the user asks to create a sub-plan "
+            "under a named plan, set plan.add args.parent_plan_id to that plan's ID from context "
+            "(and plan.edit args.parent_plan_id to move a plan). Never use the default plan "
+            "pl_000000 as a parent. Use plan.tree to show the hierarchy.\n"
             "- Reminders supervise tasks. When the user asks to be reminded about something "
             "(e.g. 'remind me in 1 minute to type' / '1分钟后提醒我打字'), do NOT ask which plan. "
             "Call plan.remind with args {time, title}, where title is the activity from the message "
@@ -110,6 +114,7 @@ class PlanRouter:
                     "status": plan.get("status"),
                     "due_at": plan.get("due_at"),
                     "priority": plan.get("priority"),
+                    "parent_plan_id": plan.get("parent_plan_id"),
                     "progress": self.service._plan_progress(plan.get("id")),
                 }
             )

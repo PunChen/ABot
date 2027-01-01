@@ -38,6 +38,7 @@ abot lang <chinese|english>  设置语音语言
 abot voice <on|off>          开启/关闭语音回复
 abot voice <private|group>   语音输入作用域（默认仅私聊）
 abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
+abot plan tree               查看计划树（含子计划；默认计划不显示）
 abot plan reminders          查看当前用户的提醒（含默认计划下的临时提醒）
 abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
 abot 计划 <子命令> ...       同上（中文关键字）
@@ -66,6 +67,8 @@ abot help                    显示帮助
 
 **默认计划**：系统只有一个默认计划 `pl_000000`（标题 `默认计划`），用于存放**临时任务**和**临时提醒**；默认计划**不能删除、不能修改、不能暂停/完成/取消**，且**默认不在计划列表中展示**，但可以通过任务/提醒命令查看其内容（`task list` / `task show` / `plan reminders`）。
 
+**子计划**：计划可用 `parent=<父计划ID>` 挂到另一个计划下形成树；`abot plan tree` 查看层级；父计划进度递归汇总自己及所有子孙计划的任务；删除父计划级联删除子计划、任务和提醒；父计划完成/取消会级联未结束的子计划并取消整个子树提醒；父子关系不能成环、父计划不能是默认计划/已结束计划；子计划在父计划已结束时不能重开。
+
 ### 快速示例
 
 ```
@@ -74,6 +77,8 @@ abot 计划 添加 每周写周报 | 为什么=同步团队进展 | 做什么=�
 abot task add pl_000001 | title=第 1 周写周报 | what=提交第 1 周周报 | how=收集→初稿→提交 | due=2026-12-12 18:00
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
 abot task add 临时任务 | 目标=买牛奶        # 不写计划号 → 放入默认计划 pl_000000
+abot plan add 口语 | parent=pl_000001 | what=能流利交流  # 在学英语计划下建子计划
+abot plan tree                              # 查看计划层级
 abot plan reminders                         # 查看当前用户提醒（含默认计划的临时提醒）
 abot plan list week
 abot task list overdue
@@ -88,6 +93,7 @@ abot plan review week
 - 计划进度 = 已完成任务 / 非取消任务；
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
+- 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树；`plan show` 显示父计划/子计划；进度包含子孙任务；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；
 - 列表与详情会显示提醒状态：`plan list` / `task list` 中的 `⏰ N`，`plan show` 中的 `待触发提醒：N`，`task show` 列出提醒详情；
 - 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。
@@ -117,6 +123,7 @@ abot 这周五的周报写完了，进展顺利
 - 自然语言可抽取 5W+1H 字段（`why`/`what`/`who`/`when`/`where`/`how`）及任务的目标/过程；
 - 支持**批量创建**：一条自然语言可拆成多个 `plan.add`/`task.add` 按顺序执行（默认最多 5 条，可在插件配置 `plan_llm_max_actions` 调整），例如“帮我建三个计划：学英语、健身、读书”；
 - 自然语言创建计划/任务时给出截止时间会自动生成到期提醒，不需要再额外说“提醒我”；未指定计划的临时任务会放入默认计划 `pl_000000`；
+- 支持子计划：可用自然语言“在学英语计划下创建口语子计划”，路由会补上父计划 ID；也可用 `plan tree` 查看层级；
 - 支持**引用回复**：引用一条消息后说“这个计划完成了吗 / 给它加个提醒”，路由会结合被引用消息和最近对话上下文解析指代；
 - 主要配置项：`plan_nl_enabled`、`plan_llm_enabled`、`plan_llm_provider_id`、`plan_llm_timeout_s`、`plan_llm_confidence_threshold`、`plan_reply_language` 等（详见 WebUI 插件配置说明）。
 

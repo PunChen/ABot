@@ -93,6 +93,12 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 
 - **默认计划规则**：全局只有一个默认计划 `pl_000000`（标题 `默认计划`）；不可编辑、不可删除、不可暂停/完成/取消/重开；默认不在 `plan list` 中展示，但可用 `plan show pl_000000`、`task list/show`、`plan reminders` 查看；
 - **任务不允许脱离计划独立存在**：`task add` 指定 `<plan_id>` 时归入该计划；**未给 `plan_id` 时自动归入默认计划 `pl_000000`**（临时任务，默认标题 `临时任务`）；
+- **子计划**：计划通过 `parent_plan_id` 关联父计划形成树；父计划必须存在、同 owner、未结束且不是默认计划；父子关系不能成环；默认计划不能作为父/子计划；
+  - `plan tree`（别名 `树`/`计划树`）展示层级；`plan list` 以 `↳父计划ID` 标注；`plan show` 显示父计划/子计划；
+  - 进度递归汇总自己及所有子孙计划的任务（`_plan_progress`）；
+  - 删除父计划级联删除所有子孙计划、任务和提醒；
+  - 父计划完成/取消会级联未结束的子计划（done/cancelled），并取消整个子树的提醒；子计划在父计划已结束时不能重开；
+  - 导出保留 `parent_plan_id`，导入时按新计划 ID 重映射并消除环/默认计划父级；
 - **计划内容以 5W+1H 存储**：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不设正式/非正式标志；
 - **任务描述目标与过程**：`what`（本次目标）、`how`（过程/方法）、`who`（执行人，默认创建者）；
 - **提醒是任务的执行监督**：手动新提醒挂到任务；没有指定目标时，在默认计划 `pl_000000` 下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
@@ -196,6 +202,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `when` | str | **When**：何时做（文字描述，如“每周五上午”）；机器可排序的截止时间仍用 `due_at` |
 | `where` | str | **Where**：何地做/场景；缺省 `""` |
 | `how` | str | **How**：实现途径/方法；缺省 `""` |
+| `parent_plan_id` | str \| null | 父计划 ID（子计划）；为空表示根计划；父计划须同 owner、未结束、非默认计划；禁止环；默认计划不支持 |
 | `is_default` | bool | 是否为唯一默认计划；默认计划固定 `id=pl_000000`、`title=默认计划`；缺省 `false`；不区分正式/非正式计划；不可编辑/删除/变更状态，默认不显示在 plan list |
 | `status` | str | `active` \| `paused` \| `done` \| `cancelled` |
 | `priority` | int | 1–4，1 最高，默认 3；展示 `P1`–`P4` |
@@ -488,6 +495,8 @@ class PlanStore:
 
 ```
 abot plan add 每周写周报 | why=同步团队进展 | what=每周五前提交周报 | how=周四收集周五初稿 | due=2026-12-31 | prio=2 | tag=work
+abot plan add 口语 | parent=pl_000001 | what=能流利交流
+abot plan tree
 abot 计划 添加 每周写周报 | 为什么=同步团队进展 | 做什么=每周五前提交周报 | 如何=周四收集周五初稿 | 截止=2026-12-31
 abot task add pl_000001 | title=第 1 周：写周报 | what=提交第 1 周周报 | how=收集→初稿→提交 | due=2026-12-12 18:00
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
@@ -503,6 +512,7 @@ abot 计划 语言 中文
 ```
 
 - 5W+1H 字段：`why`（为什么）、`what`（做什么/目标）、`who`（谁，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；中英键名均可（如 `who=` / `谁=`、`what=` / `目标=`、`how=` / `过程=`）；
+- 子计划字段：`parent` / `父计划` / `parent_plan_id`（值为父计划 ID）；`edit <id> | parent=` 可清空成为根计划；`plan tree` / `计划树` 查看层级；
 - 任务字段：`what`（目标）、`how`（过程）、`who`（执行人，默认创建者）；`who` 可逗号分隔多个；
 - **设置/修改 `due` 会自动创建/更新到期提醒**（收件人默认创建者），清除 `due` 自动取消；列表用 `⏰ N` 显示待触发提醒数；
 - `task add` 可省略 `<plan_id>`：未指定时归入默认计划 `pl_000000`（临时任务，默认标题 `临时任务`）；默认计划不出现在 `plan list`，不可编辑/删除/变更状态；任务/提醒可通过 `task list/show`、`plan reminders` 查看；
@@ -597,7 +607,7 @@ abot 计划 取消提醒 <目标ID>
 
 | 命名空间 | 子命令（英文） | 子命令（中文） |
 |---|---|---|
-| plan / 计划 | add, list, show, edit, del/delete, pause, resume, done, cancel, reopen, remind, reminders, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
+| plan / 计划 | add, list, show, edit, del/delete, pause, resume, done, cancel, reopen, remind, reminders, tree, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 树/计划树, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
 | task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
 
 ---
@@ -675,6 +685,7 @@ abot <text>
   - 仅当目标对象本身存在歧义（如“那个计划”无法从引用/历史/上下文确定）才澄清，优先从引用消息、最近对话历史与当前计划/任务摘要中解析指代；
   - 计划/任务的 `due` 会自动生成到期提醒；用户给截止时间时填 `due`，不要为同一时间再发 `plan.remind`（除非用户额外要求提前/重复提醒）；
   - **批量创建**：用户一条消息要求创建多个计划/任务时，按顺序返回多个 `plan.add`/`task.add` action（每个条目一个 action，不超过 `max_actions`；不合并为一个计划、不追问确认）；
+  - **子计划**：用户说“在 X 计划下建子计划”时，从上下文取 X 的 `id` 填入 `plan.add/plan.edit` 的 `parent_plan_id`；不要用默认计划 `pl_000000` 作父计划；`plan tree` 可查看层级；
 - `language`：zh/en，用于回复；最终回复语言仍优先用户显式偏好。
 
 ### 8.5 命令清单与参数 schema（NL 可见）
@@ -683,10 +694,10 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 
 | command | 说明 | args |
 |---|---|---|
-| `plan.add` | 创建整体计划 | title, why?, what?, who?, when?, where?, how?, due?, prio?, tag?, note? |
+| `plan.add` | 创建整体计划（可用 `parent_plan_id` 建子计划） | title, parent_plan_id?, why?, what?, who?, when?, where?, how?, due?, prio?, tag?, note? |
 | `plan.list` | 列出计划 | view?, tag?, page? |
 | `plan.show` | 计划详情 | id |
-| `plan.edit` | 修改计划 | id, title?/why?/what?/who?/when?/where?/how?/note?/due?/prio?/tag? |
+| `plan.edit` | 修改计划（含改父计划/清空父计划） | id, parent_plan_id?, title?/why?/what?/who?/when?/where?/how?/note?/due?/prio?/tag? |
 | `plan.pause` / `plan.resume` | 暂停/恢复 | id |
 | `plan.done` / `plan.cancel` / `plan.reopen` | 计划状态 | id |
 | `task.add` | 添加执行任务；未给 `plan_id` 时放入默认计划 `pl_000000`（临时任务） | plan_id?, title?, what?, how?, who?, due?, note? |
@@ -697,6 +708,7 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `task.edit` | 修改任务 | id, title?/what?/how?/who?/note?/due? |
 | `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划 `pl_000000` 创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
 | `plan.reminders` / `task.reminders` | 查看当前用户的提醒（含默认计划下的临时提醒） | 无 |
+| `plan.tree` | 查看计划树（含子计划；默认计划不显示） | 无 |
 | `plan.review` | 复盘统计 | view? |
 | `plan.lang` | 设置语言 | lang |
 
@@ -766,6 +778,8 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `abot 建个计划：为什么=升职，做什么=学好英语，谁=我，何时=每晚，何地=家，如何=背单词` | `plan.add(title=…, why=升职, what=学好英语, when=每晚, where=家, how=背单词)`；`who` 省略→默认创建者 |
 | `abot 在周报计划里加一个任务，这周五写初稿` | `task.add(plan_id=pl_000001, title=写初稿, due=2026-12-12)` |
 | `abot 加个临时任务：买牛奶` | `task.add(title=买牛奶)`（无 plan_id）→ 自动归入默认计划 `pl_000000`，不追问哪个计划 |
+| `abot 在学英语计划下创建口语子计划` | `plan.add(title=口语, parent_plan_id=pl_000001)`（从上下文取父计划 ID） |
+| `abot 查看计划树` | `plan.tree()` → 根计划及缩进子计划（默认计划隐藏） |
 | `abot 查看提醒` | `plan.reminders()` → 当前用户所有未取消提醒（含默认计划临时提醒） |
 | `abot 我有哪些任务逾期了` | `task.list(view=overdue)` |
 | `abot 这周五的周报写完了，进展顺利` | `task.done(id=tk_000002, note=进展顺利)` |
@@ -1132,6 +1146,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 计划与任务两级模型：任务必须属于计划，计划进度=已完成/应执行；
 - [ ] 全局只有一个默认计划 `pl_000000`（标题 `默认计划`）：不可编辑/删除/变更状态、不出现在 plan list；任务/提醒列表可查看其内容；
 - [ ] 任务不写 `plan_id` 时进入默认计划（临时任务，默认标题 `临时任务`）；
+- [ ] 子计划：`parent` 创建/修改、`plan tree` 层级展示、递归进度、环检测、父子 owner/状态校验、删除/完成/取消级联、父计划结束不能重开子计划；
 - [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
 - [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；

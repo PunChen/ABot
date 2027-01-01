@@ -215,6 +215,8 @@ def parse_command(namespace, text):
         return "help", {}
     if sub == "reminders":
         return "reminders", {}
+    if sub == "tree":
+        return "tree", {}
 
     head, fields = split_head_fields(rest)
 
@@ -224,7 +226,7 @@ def parse_command(namespace, text):
                 namespace,
                 fields,
                 {"title", "why", "what", "who", "when", "where", "how",
-                 "due", "priority", "tags", "note"},
+                 "parent_plan_id", "due", "priority", "tags", "note"},
             )
             if "title" not in args or not str(args["title"]).strip():
                 # 标题缺省时由服务层使用默认标题，不要求用户补充
@@ -268,7 +270,7 @@ def parse_command(namespace, text):
     if sub == "edit":
         allowed = (
             {"id", "title", "why", "what", "who", "when", "where", "how",
-             "note", "due", "priority", "tags"}
+             "parent_plan_id", "note", "due", "priority", "tags"}
             if namespace == "plan"
             else {"id", "title", "what", "how", "who", "note", "due"}
         )

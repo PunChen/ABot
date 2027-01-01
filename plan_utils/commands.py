@@ -78,6 +78,12 @@ FIELD_ALIASES = {
     "通知": "recipients",
     "通知对象": "recipients",
     "recipients": "recipients",
+    # 子计划
+    "parent": "parent_plan_id",
+    "parent_plan_id": "parent_plan_id",
+    "父计划": "parent_plan_id",
+    "上级计划": "parent_plan_id",
+    "父": "parent_plan_id",
 }
 
 REPEAT_ALIASES = {
@@ -175,6 +181,7 @@ COMMANDS = {
         "aliases": ["添加", "新增", "新建"],
         "args": {
             "title": {"type": "string"},
+            "parent_plan_id": {"type": "string"},
             "why": {"type": "string"},
             "what": {"type": "string"},
             "who": {"type": "array", "items": {"type": "string"}},
@@ -186,10 +193,10 @@ COMMANDS = {
             "tags": {"type": "array", "items": {"type": "string"}},
             "note": {"type": "string"},
         },
-        "desc_zh": "创建整体计划（支持 5W+1H：why/what/who/when/where/how）",
-        "desc_en": "Create an overall plan (supports 5W+1H: why/what/who/when/where/how)",
-        "usage_zh": "add [标题] [| why=... | what=... | who=... | when=... | where=... | how=... | due=YYYY-MM-DD | prio=1-4 | tag=...]",
-        "usage_en": "add [title] [| why=... | what=... | who=... | when=... | where=... | how=... | due=YYYY-MM-DD | prio=1-4 | tag=...]",
+        "desc_zh": "创建整体计划（支持 5W+1H；可用 parent=父计划ID 创建子计划）",
+        "desc_en": "Create an overall plan (supports 5W+1H; use parent=<plan_id> for a sub-plan)",
+        "usage_zh": "add [标题] [| parent=<父计划ID> | why=... | what=... | who=... | when=... | where=... | how=... | due=YYYY-MM-DD | prio=1-4 | tag=...]",
+        "usage_en": "add [title] [| parent=<parent_plan_id> | why=... | what=... | who=... | when=... | where=... | how=... | due=YYYY-MM-DD | prio=1-4 | tag=...]",
     },
     ("plan", "list"): {
         "aliases": ["列表"],
@@ -216,6 +223,7 @@ COMMANDS = {
         "args": {
             "id": {"type": "string", "required": True},
             "title": {"type": "string"},
+            "parent_plan_id": {"type": "string"},
             "why": {"type": "string"},
             "what": {"type": "string"},
             "who": {"type": "array", "items": {"type": "string"}},
@@ -227,10 +235,10 @@ COMMANDS = {
             "priority": {"type": "integer", "enum": [1, 2, 3, 4]},
             "tags": {"type": "array", "items": {"type": "string"}},
         },
-        "desc_zh": "修改计划字段（含 5W+1H）",
-        "desc_en": "Edit plan fields (including 5W+1H)",
-        "usage_zh": "edit <id> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
-        "usage_en": "edit <id> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
+        "desc_zh": "修改计划字段（含 5W+1H、父计划）",
+        "desc_en": "Edit plan fields (including 5W+1H and parent plan)",
+        "usage_zh": "edit <id> | parent=<父计划ID> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
+        "usage_en": "edit <id> | parent=<parent_plan_id> | why=... | what=... | who=... | when=... | where=... | how=... | title=... | note=... | due=... | prio=...",
     },
     ("plan", "del"): {
         "aliases": ["delete", "删除"],
@@ -295,6 +303,14 @@ COMMANDS = {
         "desc_en": "Add a reminder to a task (auto-creates task in default plan if no target; recipients default to creator)",
         "usage_zh": "remind [目标ID] <时间> [| title=... | plan=... | notify=... | every=... | until=...]",
         "usage_en": "remind [target_id] <time> [| title=... | plan=... | notify=... | every=... | until=...]",
+    },
+    ("plan", "tree"): {
+        "aliases": ["树", "树形", "计划树", "树状"],
+        "args": {},
+        "desc_zh": "查看计划树（含子计划；默认计划不显示）",
+        "desc_en": "Show the plan tree (including sub-plans; default plan hidden)",
+        "usage_zh": "tree",
+        "usage_en": "tree",
     },
     ("plan", "reminders"): {
         "aliases": ["提醒列表", "提醒清单", "查看提醒"],

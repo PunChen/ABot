@@ -117,6 +117,16 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(args["title"], "第一周")
         self.assertEqual(args["note"], "初稿")
 
+    def test_parse_subplan_fields(self):
+        sub, args = parse_command("plan", "add 口语 | 父计划=pl_000001")
+        self.assertEqual(sub, "add")
+        self.assertEqual(args["parent_plan_id"], "pl_000001")
+        sub, args = parse_command("plan", "edit pl_000002 | parent=")
+        self.assertEqual(sub, "edit")
+        self.assertEqual(args["parent_plan_id"], "")
+        self.assertEqual(parse_command("plan", "tree")[0], "tree")
+        self.assertEqual(parse_command("plan", "计划树")[0], "tree")
+
     def test_parse_temp_task_and_reminder_list(self):
         sub, args = parse_command("task", "add")
         self.assertEqual(sub, "add")
@@ -528,6 +538,152 @@ class PlanCrudTest(BaseServiceTest):
         self.assertIn("中文", reply)
         reply = self.service.handle("plan", "lang xx", self.ctx)
         self.assertIn("语言无效", reply)
+
+
+class SubPlanTest(BaseServiceTest):
+    def test_create_subplan_tree_and_show(self):
+        self.add_plan("add 学英语")
+        reply = self.service.handle(
+            "plan", "add 口语 | parent=pl_000001 | what=能流利交流", self.ctx
+        )
+        self.assertIn("pl_000002", reply)
+        child = self.store.get_plan("pl_000002")
+        self.assertEqual(child["parent_plan_id"], "pl_000001")
+        tree = self.service.handle("plan", "tree", self.ctx)
+        self.assertIn("计划树", tree)
+        self.assertIn("学英语", tree)
+        self.assertIn("口语", tree)
+        self.assertIn("↳", tree)
+        listing = self.service.handle("plan", "list", self.ctx)
+        self.assertIn("学英语", listing)
+        self.assertIn("口语", listing)
+        self.assertIn("↳pl_000001", listing)
+        parent_show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("子计划（1）", parent_show)
+        self.assertIn("pl_000002", parent_show)
+        child_show = self.service.handle("plan", "show pl_000002", self.ctx)
+        self.assertIn("父计划：pl_000001 学英语", child_show)
+        # 默认计划不和子计划混在一起，也不出现在计划树
+        self.service.handle("task", "add 临时任务", self.ctx)
+        tree = self.service.handle("plan", "tree", self.ctx)
+        self.assertNotIn("pl_000000", tree)
+        self.assertNotIn("默认计划", tree)
+
+    def test_default_plan_cannot_be_parent(self):
+        reply = self.service.handle(
+            "plan", "add 子计划 | parent=pl_000000", self.ctx
+        )
+        self.assertIn("父计划无效", reply)
+        self.assertEqual(self.store.all_plans(), {})
+
+    def test_parent_validation_cycle_and_closed(self):
+        self.add_plan("add 学英语")
+        self.service.handle("plan", "add 单词", self.ctx)
+        self.assertIn(
+            "父子计划不能成环",
+            self.service.handle("plan", "edit pl_000001 | parent=pl_000001", self.ctx),
+        )
+        self.assertIn(
+            "已更新计划",
+            self.service.handle("plan", "edit pl_000001 | parent=pl_000002", self.ctx),
+        )
+        self.assertIn(
+            "父子计划不能成环",
+            self.service.handle("plan", "edit pl_000002 | parent=pl_000001", self.ctx),
+        )
+        self.assertIn(
+            "父计划无效",
+            self.service.handle("plan", "add X | parent=pl_999999", self.ctx),
+        )
+        self.service.handle("plan", "done pl_000002", self.ctx)
+        self.assertIn(
+            "父计划已结束",
+            self.service.handle("plan", "add 子项 | parent=pl_000002", self.ctx),
+        )
+
+    def test_recursive_progress_and_detach(self):
+        self.add_plan("add 学英语")
+        self.service.handle("plan", "add 口语 | parent=pl_000001", self.ctx)
+        self.service.handle(
+            "task", "add pl_000002 | 标题=口语练习", self.ctx
+        )
+        self.service.handle("task", "add pl_000001 | 标题=背单词", self.ctx)
+        self.service.handle("task", "done tk_000003", self.ctx)
+        parent_show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("进度：1/2", parent_show)
+        child_show = self.service.handle("plan", "show pl_000002", self.ctx)
+        self.assertIn("进度：1/1", child_show)
+        self.assertIn(
+            "进度 1/2",
+            self.service.handle("plan", "list", self.ctx),
+        )
+        self.service.handle("plan", "edit pl_000002 | 父计划=", self.ctx)
+        self.assertIsNone(self.store.get_plan("pl_000002")["parent_plan_id"])
+        self.assertIn(
+            "进度：0/1",
+            self.service.handle("plan", "show pl_000001", self.ctx),
+        )
+        self.service.handle(
+            "plan", "edit pl_000002 | 父计划=pl_000001", self.ctx
+        )
+        self.assertEqual(
+            self.store.get_plan("pl_000002")["parent_plan_id"], "pl_000001"
+        )
+
+    def test_cascade_delete_parent_subtree(self):
+        self.add_plan("add 学英语")
+        self.service.handle("plan", "add 口语 | parent=pl_000001", self.ctx)
+        self.service.handle(
+            "task", "add pl_000002 | 标题=口语练习", self.ctx
+        )
+        self.service.handle(
+            "task", "remind tk_000003 2027-01-02 09:00", self.ctx
+        )
+        reply = self.service.handle("plan", "del pl_000001", self.ctx)
+        self.assertIn("已删除计划", reply)
+        self.assertIn("1 个子计划", reply)
+        self.assertEqual(self.store.all_plans(), {})
+        self.assertEqual(self.store.all_tasks(), {})
+        self.assertEqual(self.store.all_reminders(), {})
+
+    def test_status_cascade_and_reopen_guard(self):
+        self.add_plan("add 学英语")
+        self.service.handle("plan", "add 口语 | parent=pl_000001", self.ctx)
+        self.service.handle(
+            "task", "add pl_000002 | 标题=口语练习", self.ctx
+        )
+        self.service.handle(
+            "task", "remind tk_000003 2027-01-02 09:00", self.ctx
+        )
+        self.service.handle("plan", "done pl_000001", self.ctx)
+        self.assertEqual(self.store.get_plan("pl_000002")["status"], "done")
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "cancelled"
+        )
+        self.assertIn(
+            "父计划已结束",
+            self.service.handle("plan", "reopen pl_000002", self.ctx),
+        )
+        self.service.handle("plan", "reopen pl_000001", self.ctx)
+        self.assertEqual(self.store.get_plan("pl_000001")["status"], "active")
+        self.assertIn(
+            "状态已更新",
+            self.service.handle("plan", "reopen pl_000002", self.ctx),
+        )
+        self.assertEqual(self.store.get_plan("pl_000002")["status"], "active")
+
+    def test_export_import_parent_links(self):
+        self.add_plan("add 学英语")
+        self.service.handle("plan", "add 口语 | parent=pl_000001", self.ctx)
+        exported = self.service.handle("plan", "export", self.ctx)
+        self.service.handle("plan", "del pl_000001", self.ctx)
+        self.assertEqual(self.store.all_plans(), {})
+        reply = self.service.handle("plan", "import " + exported, self.ctx)
+        self.assertIn("已导入", reply)
+        self.assertEqual(
+            self.store.get_plan("pl_000002")["parent_plan_id"], "pl_000001"
+        )
+        self.assertEqual(self.store.get_plan("pl_000001")["parent_plan_id"], None)
 
 
 class DefaultPlanTest(BaseServiceTest):
@@ -1327,6 +1483,32 @@ class RouterTest(BaseServiceTest):
         self.assertEqual(len(plans), 3)
         self.assertEqual({p["title"] for p in plans}, {"计划A", "计划B", "计划C"})
         self.assertEqual(reply.count("已添加计划"), 3)
+
+    def test_nl_create_subplan(self):
+        self.add_plan("add 学英语")
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "plan.add",
+                        "args": {
+                            "title": "口语",
+                            "parent_plan_id": "pl_000001",
+                        },
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language("在学英语计划下创建口语子计划", self.ctx)
+        )
+        self.assertIn("已添加计划", reply)
+        child = self.store.get_plan("pl_000002")
+        self.assertEqual(child["parent_plan_id"], "pl_000001")
+        self.assertIn("sub-plan", provider.calls[0]["system"])
 
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(

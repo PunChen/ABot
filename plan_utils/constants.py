@@ -75,6 +75,7 @@ DEFAULT_NL_ALLOW_COMMANDS = [
     "plan.remind",
     "plan.reminders",
     "task.reminders",
+    "plan.tree",
     "plan.unremind",
     "plan.review",
     "plan.lang",
