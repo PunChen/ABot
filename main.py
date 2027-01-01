@@ -348,6 +348,8 @@ class ABot(Star):
         settings = getattr(bot, "plan_settings", None)
         if settings is None or not getattr(settings, "image_render", False):
             return None
+        if not (ctx or {}).get("_plan_tree_image"):
+            return None
         text = str(message_ret or "").strip()
         if not (text.startswith("计划树（") or text.startswith("Plan tree (")):
             return None

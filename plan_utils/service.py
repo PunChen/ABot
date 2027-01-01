@@ -227,6 +227,10 @@ class PlanService:
             "invalid_repeat": ("周期无效：{value}", "Invalid repeat: {value}"),
             "invalid_lang": ("语言无效：{value}", "Invalid language: {value}"),
             "invalid_view": ("视图无效：{value}", "Invalid view: {value}"),
+            "invalid_mode": (
+                "展示模式无效（text/image）：{value}",
+                "Invalid display mode (text/image): {value}",
+            ),
             "title_required": ("标题不能为空", "Title is required"),
             "title_too_long": ("标题过长（最多 {max} 字符）", "Title too long (max {max} chars)"),
             "note_too_long": ("备注过长（最多 {max} 字符）", "Note too long (max {max} chars)"),
@@ -1448,6 +1452,17 @@ class PlanService:
         owner = self._owner(ctx)
         now = self.now()
         zh = lang == "zh"
+        requested = str(
+            args.get("mode") or self.settings.tree_render_mode or "text"
+        ).strip().lower()
+        if requested not in ("text", "image"):
+            requested = "text"
+        if requested == "image" and not getattr(self.settings, "image_render", True):
+            requested = "text"
+        if requested == "image":
+            ctx["_plan_tree_image"] = True
+        else:
+            ctx.pop("_plan_tree_image", None)
         nodes = self._plan_tree_structure(owner)
 
         def count_nodes(items):

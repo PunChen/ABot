@@ -38,7 +38,7 @@ abot lang <chinese|english>  设置语音语言
 abot voice <on|off>          开启/关闭语音回复
 abot voice <private|group>   语音输入作用域（默认仅私聊）
 abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
-abot plan tree               查看计划树（含子计划；默认计划不显示）
+abot plan tree               查看计划树（默认文本；加 image 输出图片；默认计划不显示）
 abot plan reminders          查看当前用户的提醒（含默认计划下的临时提醒）
 abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
 abot 计划 <子命令> ...       同上（中文关键字）
@@ -67,7 +67,7 @@ abot help                    显示帮助
 
 **默认计划**：系统只有一个默认计划 `pl_000000`（标题 `默认计划`），用于存放**临时任务**和**临时提醒**；默认计划**不能删除、不能修改、不能暂停/完成/取消**，且**默认不在计划列表中展示**，但可以通过任务/提醒命令查看其内容（`task list` / `task show` / `plan reminders`）。
 
-**子计划**：计划可用 `parent=<父计划ID>` 挂到另一个计划下形成树；`abot plan tree` 展示计划层级，并在每个计划下列出它的全部任务（含待办/进行中/已完成/已取消）；父计划进度递归汇总自己及所有子孙计划的任务；删除父计划级联删除子计划、任务和提醒；父计划完成/取消会级联未结束的子计划并取消整个子树提醒；父子关系不能成环、父计划不能是默认计划/已结束计划；子计划在父计划已结束时不能重开。
+**子计划**：计划可用 `parent=<父计划ID>` 挂到另一个计划下形成树；`abot plan tree` 默认输出可复制的文本，`abot plan tree image` 输出图片卡片；文本和图片都会在每个计划下列出它的全部任务（含待办/进行中/已完成/已取消）；父计划进度递归汇总自己及所有子孙计划的任务；删除父计划级联删除子计划、任务和提醒；父计划完成/取消会级联未结束的子计划并取消整个子树提醒；父子关系不能成环、父计划不能是默认计划/已结束计划；子计划在父计划已结束时不能重开。
 
 ### 快速示例
 
@@ -78,7 +78,9 @@ abot task add pl_000001 | title=第 1 周写周报 | what=提交第 1 周周报 
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
 abot task add 临时任务 | 目标=买牛奶        # 不写计划号 → 放入默认计划 pl_000000
 abot plan add 口语 | parent=pl_000001 | what=能流利交流  # 在学英语计划下建子计划
-abot plan tree                              # 查看计划层级
+abot plan tree                              # 查看计划层级（默认文本）
+abot plan tree image                        # 计划树图片卡片
+abot plan tree text                         # 强制文本（可复制/修改）
 abot plan reminders                         # 查看当前用户提醒（含默认计划的临时提醒）
 abot plan list week
 abot task list overdue
@@ -94,7 +96,7 @@ abot plan review week
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
-- **计划树图片卡片**：AstrBot 中 `plan tree` 默认用本地 Pillow 渲染 PNG 图片（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；生成失败自动回退纯文本；插件配置 `plan_image_render` 可关闭；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；
+- **计划树图片卡片**：默认 `plan tree` 输出可复制的纯文本；`abot plan tree image`（或 `计划树 图片`）用本地 Pillow 渲染 PNG（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；`abot plan tree text` 强制文本；生成失败回退文本；配置 `plan_tree_render_mode`（默认 text，可设为 image）控制默认模式，`plan_image_render` 可关闭图片渲染；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；
 - 列表与详情会显示提醒状态：`plan list` / `task list` 中的 `⏰ N`，`plan show` 中的 `待触发提醒：N`，`task show` 列出提醒详情；
 - 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。

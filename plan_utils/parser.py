@@ -9,6 +9,7 @@ from .commands import (
     normalize_field_key,
     normalize_lang,
     normalize_repeat,
+    normalize_tree_mode,
     resolve_subcommand,
     resolve_view,
 )
@@ -215,10 +216,22 @@ def parse_command(namespace, text):
         return "help", {}
     if sub == "reminders":
         return "reminders", {}
-    if sub == "tree":
-        return "tree", {}
 
     head, fields = split_head_fields(rest)
+
+    if sub == "tree":
+        args = fields_to_args(namespace, fields, {"mode"})
+        if "mode" in args:
+            mode = normalize_tree_mode(args["mode"])
+            if mode is None:
+                raise PlanError("invalid_mode", value=args["mode"])
+            args["mode"] = mode
+        if head:
+            mode = normalize_tree_mode(head)
+            if mode is None:
+                raise PlanError("invalid_mode", value=head)
+            args["mode"] = mode
+        return sub, args
 
     if sub == "add":
         if namespace == "plan":

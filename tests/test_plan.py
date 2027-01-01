@@ -126,6 +126,11 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(args["parent_plan_id"], "")
         self.assertEqual(parse_command("plan", "tree")[0], "tree")
         self.assertEqual(parse_command("plan", "计划树")[0], "tree")
+        self.assertEqual(parse_command("plan", "tree image")[1]["mode"], "image")
+        self.assertEqual(parse_command("plan", "计划树 图")[1]["mode"], "image")
+        self.assertEqual(parse_command("plan", "tree 文本")[1]["mode"], "text")
+        with self.assertRaises(PlanError):
+            parse_command("plan", "tree video")
 
     def test_parse_temp_task_and_reminder_list(self):
         sub, args = parse_command("task", "add")
@@ -573,6 +578,27 @@ class SubPlanTest(BaseServiceTest):
         tree = self.service.handle("plan", "tree", self.ctx)
         self.assertNotIn("pl_000000", tree)
         self.assertNotIn("默认计划", tree)
+
+    def test_tree_mode_selection(self):
+        self.add_plan("add 学英语")
+        ctx = dict(self.ctx)
+        text = self.service.handle("plan", "tree", ctx)
+        self.assertTrue(text.startswith("计划树"))
+        self.assertFalse(ctx.get("_plan_tree_image"))
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "tree image", ctx)
+        self.assertTrue(ctx.get("_plan_tree_image"))
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "tree text", ctx)
+        self.assertFalse(ctx.get("_plan_tree_image"))
+        self.service.settings.tree_render_mode = "image"
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "tree", ctx)
+        self.assertTrue(ctx.get("_plan_tree_image"))
+        self.service.settings.image_render = False
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "tree", ctx)
+        self.assertFalse(ctx.get("_plan_tree_image"))
 
     def test_default_plan_cannot_be_parent(self):
         reply = self.service.handle(
@@ -1514,6 +1540,28 @@ class RouterTest(BaseServiceTest):
         child = self.store.get_plan("pl_000002")
         self.assertEqual(child["parent_plan_id"], "pl_000001")
         self.assertIn("sub-plan", provider.calls[0]["system"])
+
+    def test_nl_tree_image_propagates_flag(self):
+        self.add_plan("add 学英语")
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "plan.tree",
+                        "args": {"mode": "image"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        ctx = dict(self.ctx)
+        reply = asyncio.run(
+            router.handle_natural_language("查看计划树图片", ctx)
+        )
+        self.assertIn("计划树", reply)
+        self.assertTrue(ctx.get("_plan_tree_image"))
 
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(

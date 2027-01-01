@@ -85,7 +85,11 @@ class PlanImageTest(unittest.TestCase):
             self.assertGreater(image.height, 300)
 
     def test_image_render_setting(self):
-        self.assertTrue(PlanSettings.from_config({}).image_render)
+        default = PlanSettings.from_config({})
+        self.assertTrue(default.image_render)
+        self.assertEqual(default.tree_render_mode, "text")
+        configured = PlanSettings.from_config({"plan_tree_render_mode": "image"})
+        self.assertEqual(configured.tree_render_mode, "image")
         self.assertFalse(
             PlanSettings.from_config({"plan_image_render": False}).image_render
         )
@@ -110,13 +114,21 @@ class PlanImageTest(unittest.TestCase):
         old_bot = main.bot
         main.bot = dummy
         try:
+            image_ctx = dict(self.ctx)
+            image_ctx["_plan_tree_image"] = True
             path = asyncio.run(
                 main.ABot._plan_tree_image_path(
-                    None, "计划树（2）\n[>] pl_000001 晓光计划", self.ctx
+                    None, "计划树（2）\n[>] pl_000001 晓光计划", image_ctx
                 )
             )
             self.assertIsNotNone(path)
             self.assertTrue(os.path.isfile(path))
+            plain = asyncio.run(
+                main.ABot._plan_tree_image_path(
+                    None, "计划树（2）\n[>] pl_000001 晓光计划", self.ctx
+                )
+            )
+            self.assertIsNone(plain)
             plain = asyncio.run(
                 main.ABot._plan_tree_image_path(None, "普通回复", self.ctx)
             )

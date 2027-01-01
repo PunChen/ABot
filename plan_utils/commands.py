@@ -44,6 +44,8 @@ FIELD_ALIASES = {
     "计划": "plan_id",
     "view": "view",
     "视图": "view",
+    "mode": "mode",
+    "模式": "mode",
     "reason": "reason",
     "原因": "reason",
     "lang": "lang",
@@ -106,6 +108,24 @@ LANG_ALIASES = {
     "en": "en",
     "英文": "en",
 }
+
+TREE_MODE_ALIASES = {
+    "text": "text",
+    "文本": "text",
+    "文字": "text",
+    "copy": "text",
+    "image": "image",
+    "img": "image",
+    "pic": "image",
+    "picture": "image",
+    "图片": "image",
+    "图": "image",
+    "卡片": "image",
+}
+
+
+def normalize_tree_mode(value):
+    return _lookup_alias(TREE_MODE_ALIASES, value)
 
 VIEW_ALIASES = {
     "plan": {
@@ -306,11 +326,11 @@ COMMANDS = {
     },
     ("plan", "tree"): {
         "aliases": ["树", "树形", "计划树", "树状"],
-        "args": {},
-        "desc_zh": "查看计划树（含子计划；默认计划不显示）",
-        "desc_en": "Show the plan tree (including sub-plans; default plan hidden)",
-        "usage_zh": "tree",
-        "usage_en": "tree",
+        "args": {"mode": {"type": "string", "enum": ["text", "image"]}},
+        "desc_zh": "查看计划树（默认文本；加 image 输出图片；默认计划不显示）",
+        "desc_en": "Show the plan tree (text by default; use image for a picture; default plan hidden)",
+        "usage_zh": "tree [text|image]",
+        "usage_en": "tree [text|image]",
     },
     ("plan", "reminders"): {
         "aliases": ["提醒列表", "提醒清单", "查看提醒"],
@@ -693,6 +713,11 @@ def validate_args(command_name, raw_args):
         if view is None:
             raise ValueError("view")
         out["view"] = view
+    if "mode" in out:
+        mode = normalize_tree_mode(out["mode"])
+        if mode is None:
+            raise ValueError("mode")
+        out["mode"] = mode
     return out
 
 

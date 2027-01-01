@@ -4,6 +4,21 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.8.1] - 2027-01-02
+
+### Changed
+- `plan tree` 默认改回**可复制的纯文本**，避免默认图片导致无法复制/修改内容：
+  - `abot plan tree` → 文本（默认）；
+  - `abot plan tree image`（别名 `图片`/`图`/`模式=image`）→ 图片卡片；
+  - `abot plan tree text` → 强制文本；
+- 新增配置 `plan_tree_render_mode`（`text`/`image`，默认 `text`），控制计划树默认模式；`plan_image_render` 仍作为图片渲染总开关。
+- 计划树图片请求标记由服务层传递：关键字命令直接生效；自然语言 `plan.tree(mode=image)` 也会正确渲染图片；普通计划树文本不再触发图片。
+- LLM 路由提示词更新：仅当用户明确要求图片时使用 `plan.tree mode=image`。
+- 计划树命令参数新增 `mode`（text/image），支持 `plan tree image`、`plan tree | mode=image`、`计划树 图片` 等写法。
+
+### Tests
+- 新增/更新计划树默认文本、显式图片模式、配置默认模式、NL 图片标记传递、ABot 检测与回退测试；共 165 个单测通过；冒烟通过。
+
 ## [v1.8.0] - 2027-01-02
 
 ### Added

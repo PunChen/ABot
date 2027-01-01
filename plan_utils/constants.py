@@ -38,6 +38,7 @@ DEFAULT_PRIVATE_WHITELIST = ["1782436063"]
 DEFAULT_GROUP_WHITELIST = []
 DEFAULT_PAGE_SIZE = 10
 DEFAULT_IMAGE_RENDER = True
+DEFAULT_TREE_RENDER_MODE = "text"
 DEFAULT_REMINDER_SCAN_INTERVAL_S = 30
 DEFAULT_REMINDER_MISSED_GRACE_S = 86400
 DEFAULT_REMINDER_MAX_ATTEMPTS = 5
@@ -193,6 +194,10 @@ class PlanSettings:
             _cfg_get(cfg, "plan_image_render", DEFAULT_IMAGE_RENDER),
             DEFAULT_IMAGE_RENDER,
         )
+        tree_mode = str(
+            _cfg_get(cfg, "plan_tree_render_mode", DEFAULT_TREE_RENDER_MODE) or "text"
+        ).strip().lower()
+        self.tree_render_mode = tree_mode if tree_mode in ("text", "image") else "text"
         self.reminder_scan_interval_s = max(
             1.0,
             _as_float(

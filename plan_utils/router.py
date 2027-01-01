@@ -65,7 +65,9 @@ class PlanRouter:
             "- Plans support sub-plans via parent_plan_id. When the user asks to create a sub-plan "
             "under a named plan, set plan.add args.parent_plan_id to that plan's ID from context "
             "(and plan.edit args.parent_plan_id to move a plan). Never use the default plan "
-            "pl_000000 as a parent. Use plan.tree to show the hierarchy.\n"
+            "pl_000000 as a parent. Use plan.tree to show the hierarchy. plan.tree defaults to "
+            "copyable text; set args.mode=\"image\" only when the user explicitly asks for an "
+            "image/picture of the tree; otherwise omit mode.\n"
             "- Reminders supervise tasks. When the user asks to be reminded about something "
             "(e.g. 'remind me in 1 minute to type' / '1分钟后提醒我打字'), do NOT ask which plan. "
             "Call plan.remind with args {time, title}, where title is the activity from the message "
@@ -284,6 +286,8 @@ class PlanRouter:
                 reply = self.service.handle_action(
                     action["command"], action["args"], ctx2, lang=lang
                 )
+                if ctx2.pop("_plan_tree_image", False):
+                    ctx["_plan_tree_image"] = True
             except Exception as exc:
                 logger.error(f"plan router execute {action.get('command')} failed: {exc}")
                 reply = (
