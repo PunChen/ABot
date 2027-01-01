@@ -72,6 +72,29 @@ _REMINDER_SHORTCUT_RE = re.compile(
     r"(?:提醒|reminder)\s*(pl_\d+|tk_\d+)\s*(?:吧|。|！|!)?\s*$",
     re.I,
 )
+_CONVERT_SHORTCUT_RE = re.compile(
+    r"^\s*(?:请|帮我|请帮我)?\s*(?:(?:把|将)\s*)?(?:任务\s*)?(tk_\d+)\s*"
+    r"(?:转换成|转成|转为|转作|升级为|变成|转)\s*(?:子)?计划\s*"
+    r"(?:吧|。|！|!)?\s*$",
+    re.I,
+)
+_CONVERT_EN_SHORTCUT_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:convert|turn)\s+(?:task\s+)?(tk_\d+)\s+"
+    r"(?:in)?to\s+(?:a\s+)?(?:sub)?plan\s*$",
+    re.I,
+)
+
+
+def _normalize_task_convert_shortcut(text):
+    """把“tk_000018 转换成计划”归一化为 task convert。"""
+    raw = str(text or "").strip()
+    match = _CONVERT_SHORTCUT_RE.fullmatch(raw) or _CONVERT_EN_SHORTCUT_RE.fullmatch(raw)
+    if not match:
+        return raw
+    target_id = match.group(1)
+    if re.search(r"[\u4e00-\u9fff]", raw):
+        return f"任务 转换 {target_id}"
+    return f"task convert {target_id}"
 
 
 def _normalize_delete_shortcut(text):
@@ -99,7 +122,9 @@ def _normalize_delete_shortcut(text):
 def process_event(text, ctx=None):
     """同步命令分发与对话入口(插件线程池与 CLI 共用)。"""
     ctx = ctx or {}
-    text = _normalize_delete_shortcut((text or "").strip())
+    text = _normalize_task_convert_shortcut(
+        _normalize_delete_shortcut((text or "").strip())
+    )
     if not text:
         return HELP_TEXT
     _ensure_bot()
@@ -152,7 +177,7 @@ async def handle_message(text, ctx=None):
     ctx = dict(ctx or {})
     text = (text or "").strip()
     history_text = text
-    text = _normalize_delete_shortcut(text)
+    text = _normalize_task_convert_shortcut(_normalize_delete_shortcut(text))
     if not text:
         return HELP_TEXT
     history_key = _history_key(ctx)

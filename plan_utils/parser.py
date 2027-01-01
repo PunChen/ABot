@@ -325,6 +325,12 @@ def parse_command(namespace, text):
                 args["note"] = allowed_note
         return sub, args
 
+    if sub == "convert":
+        args = fields_to_args(namespace, fields, {"id"})
+        args.setdefault("id", head.split(None, 1)[0] if head else "")
+        _require(args, "id", namespace, sub)
+        return sub, args
+
     if sub == "start":
         args = fields_to_args(namespace, fields, {"id"})
         args.setdefault("id", head.split(None, 1)[0] if head else "")

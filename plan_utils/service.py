@@ -187,7 +187,7 @@ class PlanService:
             if sub in ("pause", "resume", "done", "cancel", "reopen"):
                 return self._plan_transition(sub, args, ctx, lang)
         elif namespace == "task":
-            if sub in ("add", "list", "show", "edit", "del", "help"):
+            if sub in ("add", "list", "show", "edit", "del", "convert", "help"):
                 return getattr(self, f"_task_{sub}")(args, ctx, lang)
             if sub == "reminders":
                 return self._plan_reminders(args, ctx, lang)
@@ -1354,6 +1354,97 @@ class PlanService:
         if lang == "zh":
             return f"已删除任务 {task['id']}，及其 {len(reminders)} 条提醒"
         return f"Deleted task {task['id']} with {len(reminders)} reminder(s)"
+
+    def _task_convert(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        task = self._owned_task(args.get("id"), owner)
+        source_plan = self.store.get_plan(task.get("plan_id"))
+        if source_plan is None or (
+            not self._is_default_plan(source_plan)
+            and str(source_plan.get("owner_id")) != owner
+        ):
+            raise PlanError("not_found", id=str(task.get("plan_id") or ""))
+        source_is_default = self._is_default_plan(source_plan)
+        parent_id = (
+            None
+            if source_is_default
+            else self._validate_parent_plan(source_plan["id"], owner)
+        )
+        title = self._check_title(str(task.get("title") or ""))
+        note = self._check_note(str(task.get("note") or ""))
+        what = self._check_text(task.get("what"))
+        how = self._check_text(task.get("how"))
+        who = list(task.get("who") or [owner]) or [owner]
+        with self.store.lock:
+            self.store.ensure_writable()
+            plan_id = self.store.next_id("pl_")
+            plan = {
+                "id": plan_id,
+                "owner_id": owner,
+                "session": self._session(ctx),
+                "title": title,
+                "note": note,
+                "why": "",
+                "what": what,
+                "who": who,
+                "when": "",
+                "where": "",
+                "how": how,
+                "parent_plan_id": parent_id,
+                "is_default": False,
+                "status": "active",
+                "priority": 3,
+                "tags": [],
+                "due_at": task.get("due_at"),
+                "created_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "completed_at": None,
+                "source": "task_convert",
+                "history": [],
+            }
+            self._add_history(
+                plan,
+                "created",
+                from_task=task["id"],
+                task_status=task.get("status"),
+            )
+            self.store.put_plan(plan)
+            transferred = 0
+            for rem in self.store.all_reminders().values():
+                if str(rem.get("target_id")) != str(task["id"]):
+                    continue
+                rem["target_id"] = plan_id
+                rem["target_kind"] = "plan"
+                if not rem.get("subject"):
+                    rem["subject"] = title
+                rem["updated_at"] = now.isoformat()
+                transferred += 1
+            self.store.delete_task(task["id"])
+            self._sync_due_reminder("plan", plan, ctx, lang, now)
+            self.store.save()
+        if lang == "zh":
+            kind = "子计划" if parent_id else "计划"
+            if parent_id:
+                where = f"父计划 {parent_id}"
+            else:
+                where = "根计划（原任务属于默认计划，默认计划不能作为父计划）"
+            return (
+                f"已将任务 {task['id']} 转换为{kind} {plan_id}：{title}"
+                f"（{where}）；原任务已移除，转移 {transferred} 条提醒"
+            )
+        kind = "sub-plan" if parent_id else "plan"
+        if parent_id:
+            where = f"parent plan {parent_id}"
+        else:
+            where = (
+                "root plan (the source was the default plan; the default plan "
+                "cannot be a parent)"
+            )
+        return (
+            f"Converted task {task['id']} to {kind} {plan_id}: {title} "
+            f"({where}); original task removed, {transferred} reminder(s) transferred"
+        )
 
     def _task_transition(self, action, args, ctx, lang):
         owner = self._owner(ctx)

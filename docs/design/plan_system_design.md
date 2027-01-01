@@ -614,7 +614,7 @@ abot 计划 取消提醒 <目标ID>
 | 命名空间 | 子命令（英文） | 子命令（中文） |
 |---|---|---|
 | plan / 计划 | add, list, show, edit, del/delete, pause, resume, done, cancel, reopen, remind, reminders, tree, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 树/计划树, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
-| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
+| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, convert, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 转换为计划/转换成计划/转成计划, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
 
 ---
 
@@ -692,6 +692,7 @@ abot <text>
   - 计划/任务的 `due` 会自动生成到期提醒；用户给截止时间时填 `due`，不要为同一时间再发 `plan.remind`（除非用户额外要求提前/重复提醒）；
   - **批量创建**：用户一条消息要求创建多个计划/任务时，按顺序返回多个 `plan.add`/`task.add` action（每个条目一个 action，不超过 `max_actions`；不合并为一个计划、不追问确认）；
   - **子计划**：用户说“在 X 计划下建子计划”时，从上下文取 X 的 `id` 填入 `plan.add/plan.edit` 的 `parent_plan_id`；不要用默认计划 `pl_000000` 作父计划；`plan tree` 可查看层级；`plan.tree` 默认输出文本，仅当用户明确要求图片时设置 `mode=image`；`task.list` 与提醒列表遵循同样规则；路由层还会根据原话中的 `图片/图像/卡片/image` 或 `文本/文字/复制/text` 强制对应模式，避免模型漏填 `mode`；
+- **任务转计划**：用户要求“把任务转换成计划/子计划”时调用 `task.convert`（参数 `id`），不要调用 `plan.add` + `task.cancel`；后端使用任务当前所属计划作为父计划，复制任务字段、转移提醒并移除原任务；默认计划任务回退为根计划；
 - `language`：zh/en，用于回复；最终回复语言仍优先用户显式偏好。
 
 ### 8.5 命令清单与参数 schema（NL 可见）
@@ -712,6 +713,7 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `task.start` / `task.block` / `task.unblock` | 任务状态 | id, reason? |
 | `task.done` / `task.cancel` / `task.reopen` | 任务状态 | id, note? |
 | `task.edit` | 修改任务 | id, title?/what?/how?/who?/note?/due? |
+| `task.convert` | 把任务转换为原计划下的子计划 | id |
 | `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划 `pl_000000` 创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
 | `plan.reminders` / `task.reminders` | 查看当前用户的提醒（含默认计划下的临时提醒） | mode?（text/image） |
 | `plan.tree` | 查看计划树（含子计划；默认计划不显示） | 无 |
@@ -1159,6 +1161,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 子计划：`parent` 创建/修改、`plan tree` 层级展示、递归进度、环检测、父子 owner/状态校验、删除/完成/取消级联、父计划结束不能重开子计划；
 - [ ] 计划树图片卡片：`plan tree` 默认文本；`plan tree image` 渲染 PNG，含层级/状态/进度/任务；渲染失败回退文本；`plan_image_render` 可关闭；`plan_tree_render_mode` 可设默认模式；
 - [ ] 任务列表/提醒列表图片：`task list image`、`reminders image` 渲染 PNG；默认文本；`task_list_render_mode`/`reminder_list_render_mode` 可设默认模式；渲染失败回退文本；
+- [ ] 任务转计划：`task convert <tk_id>` 在原所属计划下创建子计划，继承标题/what/how/who/due/note，转移提醒并移除原任务；支持 `abot tk_xxx 转换成计划` 快捷写法与 NL `task.convert`；
 - [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
 - [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；

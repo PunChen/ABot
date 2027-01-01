@@ -142,6 +142,8 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(
             parse_command("task", "remind list 图片")[1]["mode"], "image"
         )
+        self.assertEqual(parse_command("task", "convert tk_000018")[0], "convert")
+        self.assertEqual(parse_command("task", "转换 tk_000018")[0], "convert")
 
     def test_parse_temp_task_and_reminder_list(self):
         sub, args = parse_command("task", "add")
@@ -747,6 +749,75 @@ class SubPlanTest(BaseServiceTest):
             self.store.get_plan("pl_000002")["parent_plan_id"], "pl_000001"
         )
         self.assertEqual(self.store.get_plan("pl_000001")["parent_plan_id"], None)
+
+
+class TaskConvertTest(BaseServiceTest):
+    def _converted_plan(self):
+        return next(
+            (
+                plan for plan in self.store.all_plans().values()
+                if plan.get("parent_plan_id") == "pl_000001"
+            ),
+            None,
+        )
+
+    def test_convert_task_to_subplan(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task",
+            "add pl_000001 | title=口语 | what=能流利交流 | how=每天练习 | due=2027-02-01",
+            self.ctx,
+        )
+        reply = self.service.handle("task", "convert tk_000002", self.ctx)
+        self.assertIn("已将任务", reply)
+        self.assertIn("子计划", reply)
+        plan = self._converted_plan()
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["title"], "口语")
+        self.assertEqual(plan["what"], "能流利交流")
+        self.assertEqual(plan["how"], "每天练习")
+        self.assertIsNotNone(plan["due_at"])
+        self.assertIsNone(self.store.get_task("tk_000002"))
+        reminders = [
+            rem for rem in self.store.all_reminders().values()
+            if rem.get("target_id") == plan["id"]
+        ]
+        self.assertTrue(reminders)
+        self.assertTrue(
+            all(rem.get("target_kind") == "plan" for rem in reminders)
+        )
+        tree = self.service.handle("plan", "tree", self.ctx)
+        self.assertIn(plan["id"], tree)
+
+    def test_convert_cancelled_task(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task", "add pl_000001 | title=口语", self.ctx
+        )
+        self.service.handle("task", "cancel tk_000002", self.ctx)
+        reply = self.service.handle("task", "convert tk_000002", self.ctx)
+        self.assertIn("已将任务", reply)
+        self.assertIsNotNone(self._converted_plan())
+        self.assertIsNone(self.store.get_task("tk_000002"))
+
+    def test_convert_task_from_default_plan_creates_root_plan(self):
+        self.service.handle(
+            "task", "add 临时任务 | title=口语", self.ctx
+        )
+        reply = self.service.handle("task", "convert tk_000001", self.ctx)
+        self.assertIn("已将任务", reply)
+        self.assertIn("根计划", reply)
+        plan = next(
+            (
+                p for p in self.store.all_plans().values()
+                if p.get("title") == "口语" and not p.get("is_default")
+            ),
+            None,
+        )
+        self.assertIsNotNone(plan)
+        self.assertIsNone(plan["parent_plan_id"])
+        self.assertIsNone(self.store.get_task("tk_000001"))
+        self.assertIsNotNone(self.store.get_plan("pl_000000"))
 
 
 class DefaultPlanTest(BaseServiceTest):
@@ -1641,6 +1712,38 @@ class RouterTest(BaseServiceTest):
         asyncio.run(router.handle_natural_language("查看计划树文本", ctx))
         self.assertFalse(ctx.get("_plan_tree_image"))
 
+    def test_nl_task_convert(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task", "add pl_000001 | title=口语", self.ctx
+        )
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "task.convert",
+                        "args": {"id": "tk_000002"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language("把tk_000002转换成计划", dict(self.ctx))
+        )
+        self.assertIn("已将任务", reply)
+        converted = next(
+            (
+                plan for plan in self.store.all_plans().values()
+                if plan.get("parent_plan_id") == "pl_000001"
+            ),
+            None,
+        )
+        self.assertIsNotNone(converted)
+        self.assertIsNone(self.store.get_task("tk_000002"))
+
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(
             {
@@ -1889,6 +1992,23 @@ class MainIntegrationTest(unittest.TestCase):
         reply = asyncio.run(self.main.handle_message("删除任务tk_000003"))
         self.assertIn("已删除任务", reply)
         self.assertIsNone(store.get_task("tk_000003"))
+
+    def test_convert_task_shortcut(self):
+        store = self.main._ensure_bot().plan_service.store
+        self.main.process_event("plan add 学英语")
+        self.main.process_event("task add pl_000001 | title=口语")
+        reply = asyncio.run(self.main.handle_message("tk_000002 转换成计划"))
+        self.assertIn("已将任务", reply)
+        converted = next(
+            (
+                plan for plan in store.all_plans().values()
+                if plan.get("title") == "口语" and not plan.get("is_default")
+            ),
+            None,
+        )
+        self.assertIsNotNone(converted)
+        self.assertEqual(converted["parent_plan_id"], "pl_000001")
+        self.assertIsNone(store.get_task("tk_000002"))
 
     def test_reminder_cancel_shortcut(self):
         store = self.main._ensure_bot().plan_service.store

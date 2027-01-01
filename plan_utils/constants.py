@@ -74,6 +74,7 @@ DEFAULT_NL_ALLOW_COMMANDS = [
     "task.cancel",
     "task.reopen",
     "task.edit",
+  "task.convert",
     "plan.remind",
     "plan.reminders",
     "task.reminders",

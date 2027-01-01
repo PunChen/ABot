@@ -456,6 +456,23 @@ COMMANDS = {
         "usage_zh": "unblock <id>",
         "usage_en": "unblock <id>",
     },
+    ("task", "convert"): {
+        "aliases": [
+            "to_plan",
+            "convert",
+            "转换为计划",
+            "转换成计划",
+            "转成计划",
+            "转为计划",
+            "转计划",
+            "转换",
+        ],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "把任务转换为原计划下的子计划（继承字段、转移提醒、移除原任务）",
+        "desc_en": "Convert a task into a sub-plan under its current plan (inherits fields, transfers reminders, removes the task)",
+        "usage_zh": "convert <tk_id>",
+        "usage_en": "convert <task_id>",
+    },
     ("task", "done"): {
         "aliases": ["完成"],
         "args": {
