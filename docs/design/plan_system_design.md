@@ -554,7 +554,7 @@ abot 计划 语言 中文
 
 - 状态图标：`[ ]` todo、`[~]` in_progress、`[!]` blocked、`[x]` done、`[-]` cancelled；计划状态：`[>]` active、`[||]` paused、`[x]` done、`[-]` cancelled；
 - 排序：逾期/未完成在前；按 `due_at` 升序（空值靠后），同时间按 priority 升序；
-- 分页：默认每页 10 条，`page` 从 1 开始；页脚：`— 第 1/2 页，用 abot plan list page=2 继续 —` / `— Page 1/2, use abot plan list page=2 for more —`；
+- 分页：默认每页 10 条，`page` 从 1 开始；页脚：`— 第 1/2 页，用 abot plan list page=2 继续 —` / `— Page 1/2, use abot plan list page=2 for more —`；`page=N` 可直接写在视图后（如 `task list page=2`、`task list all page=2`），也可用 `| page=N`；
 - 输出示例（中文）：
 
 ```

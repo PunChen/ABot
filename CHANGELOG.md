@@ -4,6 +4,16 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.10.1] - 2027-01-02
+
+### Fixed
+- 修复分页提示无法执行的问题：页脚提示 `abot task list page=2`，但解析器只接受 `| page=2`，会把 `page=2` 当成视图并报 `Invalid view`。
+- `list` 的头部现在支持 `key=value` 形式的字段（如 `page=2`、`mode=image`、`plan_id=pl_...`），同时保留 `| page=2` 写法；`plan list` 与 `task list` 均生效。
+- 新增 `plan list all page=2`、`task list page=2` 分页回归测试。
+
+### Tests
+- 共 181 个单测通过；冒烟通过。
+
 ## [v1.10.0] - 2027-01-02
 
 ### Added

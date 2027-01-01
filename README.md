@@ -110,6 +110,7 @@ abot plan review week
 - 计划进度 = 已完成任务 / 非取消任务；
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
+- 列表分页可用 `page=N`（也可写成 `| page=N`）；页脚提示的 `abot task list page=2` 可以直接执行；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
 - **任务转计划**：`task convert <tk_id>`（或 `abot tk_xxx 转换成计划`）会在任务当前所属计划下创建子计划，复制 title/what/how/who/due/note，转移该任务的提醒，并移除原任务；不能把默认计划作为父计划（属于默认计划的任务会转为根计划）；源计划必须是打开状态；
 - **计划转任务**：`plan convert <pl_id>`（或 `abot pl_xxx 转换成任务`）只有在计划**没有子计划**时才允许；否则提示不能转换；转换后任务归入该计划的父计划（根计划则归入默认计划 `pl_000000`），原计划自身任务会移入目标计划，计划提醒转移到新任务，原计划移除；

@@ -282,6 +282,15 @@ def parse_command(namespace, text):
         args = fields_to_args(namespace, fields, allowed)
         if head:
             for token in head.split():
+                if "=" in token:
+                    key, value = token.split("=", 1)
+                    canonical = normalize_field_key(key)
+                    if canonical is None:
+                        raise PlanError("unknown_field", field=key.strip())
+                    args.update(
+                        fields_to_args(namespace, [(canonical, value)], allowed)
+                    )
+                    continue
                 if namespace == "task" and token.startswith("pl_"):
                     args["plan_id"] = token
                     continue

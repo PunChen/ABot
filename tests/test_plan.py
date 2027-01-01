@@ -550,6 +550,17 @@ class PlanCrudTest(BaseServiceTest):
         self.assertIn("第 1/2 页", page1)
         page2 = service.handle("plan", "list all | page=2", ctx)
         self.assertIn("第 2/2 页", page2)
+        page2_short = service.handle("plan", "list all page=2", ctx)
+        self.assertIn("第 2/2 页", page2_short)
+
+        for i in range(3):
+            service.handle(
+                "task", f"add pl_000001 | title=任务{i}", ctx
+            )
+        task_page1 = service.handle("task", "list", ctx)
+        self.assertIn("第 1/2 页", task_page1)
+        task_page2 = service.handle("task", "list page=2", ctx)
+        self.assertIn("第 2/2 页", task_page2)
 
     def test_plan_lang_command(self):
         reply = self.service.handle("plan", "lang en", self.ctx)
