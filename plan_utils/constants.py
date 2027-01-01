@@ -37,6 +37,7 @@ TASK_TRANSITIONS = {
 DEFAULT_PRIVATE_WHITELIST = ["1782436063"]
 DEFAULT_GROUP_WHITELIST = []
 DEFAULT_PAGE_SIZE = 10
+DEFAULT_IMAGE_RENDER = True
 DEFAULT_REMINDER_SCAN_INTERVAL_S = 30
 DEFAULT_REMINDER_MISSED_GRACE_S = 86400
 DEFAULT_REMINDER_MAX_ATTEMPTS = 5
@@ -187,6 +188,10 @@ class PlanSettings:
         self.timezone = str(_cfg_get(cfg, "plan_timezone", "") or "").strip()
         self.page_size = max(
             1, _as_int(_cfg_get(cfg, "plan_page_size", DEFAULT_PAGE_SIZE), DEFAULT_PAGE_SIZE)
+        )
+        self.image_render = _as_bool(
+            _cfg_get(cfg, "plan_image_render", DEFAULT_IMAGE_RENDER),
+            DEFAULT_IMAGE_RENDER,
         )
         self.reminder_scan_interval_s = max(
             1.0,

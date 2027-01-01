@@ -99,6 +99,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
   - 删除父计划级联删除所有子孙计划、任务和提醒；
   - 父计划完成/取消会级联未结束的子计划（done/cancelled），并取消整个子树的提醒；子计划在父计划已结束时不能重开；
   - 导出保留 `parent_plan_id`，导入时按新计划 ID 重映射并消除环/默认计划父级；
+  - **计划树图片展示**：AstrBot 中 `plan tree` 默认由本地 Pillow 渲染为 PNG（不依赖 AstrBot T2I/网络）；计划卡片含层级缩进、状态、进度条、任务勾选/划线、截止日期与任务 ID；渲染失败或 `plan_image_render=false` 时回退文本；图片缓存 `<data>/plugin_data/ABot/cache/`（保留最近 40 张）；
 - **计划内容以 5W+1H 存储**：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不设正式/非正式标志；
 - **任务描述目标与过程**：`what`（本次目标）、`how`（过程/方法）、`who`（执行人，默认创建者）；
 - **提醒是任务的执行监督**：手动新提醒挂到任务；没有指定目标时，在默认计划 `pl_000000` 下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
@@ -332,6 +333,7 @@ plan_utils/
   router.py       # PlanRouter：自然语言 → LLM 意图/参数 → 标准命令（本期）
   provider.py     # Provider 适配（AstrBot Context 调用；版本兼容封装）
   scheduler.py    # ReminderScheduler：扫描到期提醒并主动推送
+  image_render.py # 计划树图片卡片（Pillow 本地渲染，失败回退文本）
 ```
 
 运行时数据不在插件代码目录内，由仓库根目录 `file_utils/data_paths.py` 解析并迁移：
@@ -1041,6 +1043,7 @@ message_ret = await asyncio.to_thread(process_event, message_str, ctx)
 | `plan.reply_language` | `auto` | 回复语言：auto / zh / en |
 | `plan.timezone` | 系统本地时区（如 `Asia/Shanghai`） | 时间解析与展示 |
 | `plan.page_size` | 10 | 列表分页大小 |
+| `plan.image_render` | true | AstrBot 中计划树用本地 Pillow 图片卡片展示；失败自动回退文本 |
 | `plan.reminder_scan_interval_s` | 30 | 扫描周期 |
 | `plan.reminder_missed_grace_s` | 86400 | 错过宽限 |
 | `plan.reminder_max_attempts` | 5 | 失败重试上限 |
@@ -1147,6 +1150,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 全局只有一个默认计划 `pl_000000`（标题 `默认计划`）：不可编辑/删除/变更状态、不出现在 plan list；任务/提醒列表可查看其内容；
 - [ ] 任务不写 `plan_id` 时进入默认计划（临时任务，默认标题 `临时任务`）；
 - [ ] 子计划：`parent` 创建/修改、`plan tree` 层级展示、递归进度、环检测、父子 owner/状态校验、删除/完成/取消级联、父计划结束不能重开子计划；
+- [ ] 计划树图片卡片：AstrBot 中默认渲染 PNG，含层级/状态/进度/任务；渲染失败回退文本；`plan_image_render` 可关闭；
 - [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
 - [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；

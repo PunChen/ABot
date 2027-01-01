@@ -4,6 +4,23 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.8.0] - 2027-01-02
+
+### Added
+- 计划树图片卡片：AstrBot 中 `plan tree` 默认由本地 Pillow 渲染 PNG（不依赖外部 T2I 服务/网络）：
+  - 计划卡片含层级缩进、状态标签、进度条、任务勾选/划线、截止日期与任务 ID；
+  - 图片缓存到 `<AstrBot>/data/plugin_data/ABot/cache/`，自动保留最近 40 张；
+  - 渲染失败自动回退原纯文本；
+  - 新增插件配置 `plan_image_render`（默认 true，可关闭）。
+- 中文字体回退：AstrBot `data/font.ttf` → Windows `msyh`/`simhei` → Linux Noto/文泉驿 → macOS PingFang；无可用字体时回退文本。
+
+### Changed
+- `ABot` 命令/语音回复在检测到计划树输出时优先发送图片（`event.image_result`）；NapCatQQ 作为图片消息发送。
+- `plan tree` 任务顺序改为创建顺序，保持原计划树的可读顺序；`＋/➕` 等符号在图片中做兼容替换。
+
+### Tests
+- 新增计划树图片生成/PNG 校验、`plan_image_render` 配置、ABot 检测图片/纯文本回退测试；共 163 个单测通过；冒烟通过。
+
 ## [v1.7.1] - 2027-01-02
 
 ### Changed

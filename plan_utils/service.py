@@ -1391,10 +1391,7 @@ class PlanService:
     def _task_help(self, args, ctx, lang):
         return help_text("task", lang)
 
-    def _plan_tree(self, args, ctx, lang):
-        owner = self._owner(ctx)
-        now = self.now()
-        zh = lang == "zh"
+    def _plan_tree_structure(self, owner):
         plans = [
             p for p in self.store.all_plans().values()
             if str(p.get("owner_id")) == owner
@@ -1410,43 +1407,73 @@ class PlanService:
             else:
                 roots.append(plan)
         roots.sort(key=self._plan_sort_key)
-        lines = [
-            (f"计划树（{len(plans)}）" if zh else f"Plan tree ({len(plans)})")
-        ]
-        if not roots and not plans:
-            lines.append("（无）" if zh else "(none)")
-            return "\n".join(lines)
         visited = set()
 
-        def walk(plan, depth):
+        def build(plan):
             pid = str(plan.get("id") or "")
-            if pid in visited:
-                return
+            if not pid or pid in visited:
+                return None
             visited.add(pid)
-            prefix = "  " * depth + ("↳ " if depth else "")
-            lines.append(prefix + self._plan_line(plan, lang, now))
             tasks = sorted(
                 [
                     t for t in self._tasks_of_plan(pid)
                     if str(t.get("owner_id")) == owner
                 ],
-                key=self._plan_sort_key,
+                key=lambda t: (str(t.get("created_at") or ""), str(t.get("id") or "")),
             )
-            for task in tasks:
-                lines.append(
-                    "  " * (depth + 1) + "• " + self._task_line(task, lang, now)
-                )
+            children = []
             for child in sorted(
-                by_parent.get(pid, []), key=self._plan_sort_key
+                by_parent.get(pid, []),
+                key=lambda p: (str(p.get("created_at") or ""), str(p.get("id") or "")),
             ):
-                walk(child, depth + 1)
+                node = build(child)
+                if node is not None:
+                    children.append(node)
+            return {"plan": plan, "tasks": tasks, "children": children}
 
+        nodes = []
         for root in roots:
-            walk(root, 0)
+            node = build(root)
+            if node is not None:
+                nodes.append(node)
         # 孤儿或异常环中的计划也尽量展示
         for plan in sorted(plans, key=self._plan_sort_key):
             if str(plan.get("id")) not in visited:
-                walk(plan, 0)
+                node = build(plan)
+                if node is not None:
+                    nodes.append(node)
+        return nodes
+
+    def _plan_tree(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        zh = lang == "zh"
+        nodes = self._plan_tree_structure(owner)
+
+        def count_nodes(items):
+            return sum(1 + count_nodes(n["children"]) for n in items)
+
+        lines = [
+            (f"计划树（{count_nodes(nodes)}）" if zh else f"Plan tree ({count_nodes(nodes)})")
+        ]
+        if not nodes:
+            lines.append("（无）" if zh else "(none)")
+            return "\n".join(lines)
+
+        def walk(node, depth):
+            plan = node["plan"]
+            pid = str(plan.get("id") or "")
+            prefix = "  " * depth + ("↳ " if depth else "")
+            lines.append(prefix + self._plan_line(plan, lang, now))
+            for task in node["tasks"]:
+                lines.append(
+                    "  " * (depth + 1) + "• " + self._task_line(task, lang, now)
+                )
+            for child in node["children"]:
+                walk(child, depth + 1)
+
+        for node in nodes:
+            walk(node, 0)
         return "\n".join(lines)
 
     def _plan_reminders(self, args, ctx, lang):

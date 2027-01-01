@@ -94,6 +94,7 @@ abot plan review week
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
+- **计划树图片卡片**：AstrBot 中 `plan tree` 默认用本地 Pillow 渲染 PNG 图片（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；生成失败自动回退纯文本；插件配置 `plan_image_render` 可关闭；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；
 - 列表与详情会显示提醒状态：`plan list` / `task list` 中的 `⏰ N`，`plan show` 中的 `待触发提醒：N`，`task show` 列出提醒详情；
 - 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。

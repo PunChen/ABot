@@ -295,7 +295,7 @@ class ABot(Star):
         message_ret = await handle_message(message_str, ctx)
         if message_ret is None:
             return
-        result = await self._build_result(event, message_ret)
+        result = await self._build_result_for(event, message_ret, ctx)
         yield result
 
     @filter.event_message_type(filter.EventMessageType.ALL)
@@ -336,11 +336,39 @@ class ABot(Star):
             message_ret = await handle_message(text, ctx)
             if message_ret is None:
                 return
-            result = await self._build_result(event, message_ret)
+            result = await self._build_result_for(event, message_ret, ctx)
             event.stop_event()  # 已处理, 阻止其他插件/LLM 重复响应
             yield result
         except Exception as e:
             logger.error(f"handle voice failed: {e}")
+
+    async def _plan_tree_image_path(self, message_ret, ctx):
+        if bot is None:
+            return None
+        settings = getattr(bot, "plan_settings", None)
+        if settings is None or not getattr(settings, "image_render", False):
+            return None
+        text = str(message_ret or "").strip()
+        if not (text.startswith("计划树（") or text.startswith("Plan tree (")):
+            return None
+        try:
+            from .plan_utils.image_render import render_plan_tree_image
+
+            service = bot.plan_service
+            owner = str((ctx or {}).get("owner_id", "local"))
+            lang = service.resolve_lang(ctx, text)
+            return await asyncio.to_thread(
+                render_plan_tree_image, service, owner, lang, service.now()
+            )
+        except Exception as exc:
+            logger.warning(f"render plan tree image failed: {exc}")
+            return None
+
+    async def _build_result_for(self, event, message_ret, ctx):
+        image_path = await self._plan_tree_image_path(message_ret, ctx)
+        if image_path:
+            return event.image_result(image_path)
+        return await self._build_result(event, message_ret)
 
     async def _build_result(self, event, message_ret):
         """语音回复开关开启且 TTS 成功 -> 语音消息, 否则纯文本。"""

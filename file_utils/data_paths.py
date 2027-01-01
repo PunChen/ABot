@@ -19,6 +19,12 @@ from astrbot.api import logger
 
 PLUGIN_NAME = "ABot"
 ENV_DATA_DIR = "ABOT_DATA_DIR"
+_ACTIVE_DATA_DIR = None
+
+
+def get_active_data_dir():
+    """返回已配置的持久化数据目录（未配置时为 None）。"""
+    return _ACTIVE_DATA_DIR
 
 
 def _resolve_plugin_data_dir():
@@ -58,6 +64,7 @@ def configure_data_paths(plugin_data_dir=None, legacy_plan_file=None, legacy_db_
     if not data_dir:
         return None
     data_dir = os.path.abspath(data_dir)
+    global _ACTIVE_DATA_DIR
     try:
         from ..plan_utils import store as plan_store
         from ..db_utils import database
@@ -73,6 +80,7 @@ def configure_data_paths(plugin_data_dir=None, legacy_plan_file=None, legacy_db_
                 migrated.append(name)
         plan_store.DEFAULT_FILE = os.path.join(data_dir, "plans.json")
         database.base_dir = data_dir
+        _ACTIVE_DATA_DIR = data_dir
     except Exception as exc:
         logger.error(f"configure plugin data paths failed: {exc}")
         return None
