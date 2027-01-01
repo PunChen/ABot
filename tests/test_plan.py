@@ -738,6 +738,24 @@ class AutoReminderTest(BaseServiceTest):
         self.assertEqual(len(rems), 1)
         self.assertFalse(rems[0].get("auto"))
 
+    def test_sync_all_due_reminders_backfills_existing_data(self):
+        self.add_plan("add 旧计划 | due=2027-01-10")
+        self.service.handle(
+            "task", "add pl_000001 | 标题=旧任务 | due=2027-01-05", self.ctx
+        )
+        for rid in list(self.store.all_reminders()):
+            self.store.delete_reminder(rid)
+        self.assertEqual(self.store.all_reminders(), {})
+        self.service.sync_all_due_reminders()
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 2)
+        self.assertTrue(all(r.get("auto") for r in rems))
+        self.assertEqual(
+            {r["target_id"] for r in rems}, {"pl_000001", "tk_000002"}
+        )
+        self.service.sync_all_due_reminders()
+        self.assertEqual(len(self.store.all_reminders()), 2)
+
     def test_auto_plan_reminder_scheduler_sends(self):
         self.add_plan("add 到期计划 | due=2027-01-02 09:00")
         ctx = FakeContext()

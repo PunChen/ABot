@@ -40,6 +40,11 @@ class ReminderScheduler:
 
     async def _loop(self):
         try:
+            # 启动时补建历史数据（升级前创建的到期计划/任务）的自动提醒
+            try:
+                await asyncio.to_thread(self.service.sync_all_due_reminders)
+            except Exception as exc:
+                logger.error(f"plan due reminder backfill failed: {exc}")
             while True:
                 try:
                     await self.scan_once()

@@ -1339,6 +1339,48 @@ class PlanService:
         self.store.put_reminder(rem)
         return rem
 
+    def _lang_for_owner(self, owner):
+        try:
+            pref = self.store.get_pref(owner).get("lang")
+        except Exception:
+            pref = None
+        if pref in ("zh", "en"):
+            return pref
+        cfg = self.settings.reply_language
+        if cfg in ("zh", "en"):
+            return cfg
+        return "zh"
+
+    def sync_all_due_reminders(self):
+        """为已有的计划/任务补建到期提醒（兼容升级前数据；幂等）。"""
+        now = self.now()
+        touched = False
+        with self.store.lock:
+            self.store.ensure_writable()
+            groups = (
+                ("plan", list(self.store.all_plans().values()), OPEN_PLAN_STATUSES),
+                ("task", list(self.store.all_tasks().values()), OPEN_TASK_STATUSES),
+            )
+            for kind, items, open_statuses in groups:
+                for target in items:
+                    owner = str(target.get("owner_id") or "")
+                    if (
+                        not owner
+                        or not target.get("due_at")
+                        or target.get("status") not in open_statuses
+                    ):
+                        continue
+                    ctx = {
+                        "owner_id": owner,
+                        "session": str(target.get("session") or ""),
+                    }
+                    self._sync_due_reminder(
+                        kind, target, ctx, self._lang_for_owner(owner), now
+                    )
+                    touched = True
+            if touched:
+                self.store.save()
+
     def _open_tasks(self, owner, plan_id=None):
         return [
             t for t in self.store.all_tasks().values()
