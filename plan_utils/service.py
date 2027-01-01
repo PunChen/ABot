@@ -1,0 +1,1231 @@
+# -*- coding: utf-8 -*-
+"""计划管理：业务规则、状态机、白名单、提醒记录、导入导出。"""
+from __future__ import annotations
+
+import json
+import math
+from datetime import datetime, timedelta
+
+from astrbot.api import logger
+
+from .commands import (
+    COMMANDS,
+    FIELD_ALIASES,
+    VIEW_ALIASES,
+    get_command,
+    help_text,
+    normalize_lang,
+    normalize_repeat,
+    resolve_view,
+    validate_args,
+)
+from .constants import (
+    PLAN_STATUSES,
+    PLAN_TRANSITIONS,
+    SCHEMA_VERSION,
+    TASK_STATUSES,
+    TASK_TRANSITIONS,
+    has_cjk,
+)
+from .errors import PlanError
+from .parser import format_dt, parse_command, parse_stored_dt, parse_time, parse_until
+from .store import PlanStore
+
+STATUS_NAMES = {
+    "active": ("进行中", "Active"),
+    "paused": ("暂停", "Paused"),
+    "todo": ("待办", "To-do"),
+    "in_progress": ("进行中", "In progress"),
+    "blocked": ("阻塞", "Blocked"),
+    "done": ("已完成", "Done"),
+    "cancelled": ("已取消", "Cancelled"),
+}
+
+STATUS_GLYPHS = {
+    "active": "[>]",
+    "paused": "[||]",
+    "todo": "[ ]",
+    "in_progress": "[~]",
+    "blocked": "[!]",
+    "done": "[x]",
+    "cancelled": "[-]",
+}
+
+REPEAT_NAMES = {
+    "none": ("一次", "once"),
+    "daily": ("每日", "daily"),
+    "weekly": ("每周", "weekly"),
+    "monthly": ("每月", "monthly"),
+}
+
+OPEN_PLAN_STATUSES = ("active", "paused")
+OPEN_TASK_STATUSES = ("todo", "in_progress", "blocked")
+
+
+class PlanService:
+    def __init__(self, store=None, settings=None, now_fn=None):
+        from .constants import PlanSettings
+
+        self.store = store if store is not None else PlanStore()
+        self.settings = settings if settings is not None else PlanSettings.from_config(None)
+        self.tz = self.settings.get_tz()
+        self._now_fn = now_fn
+
+    # ---------- time / language / access ----------
+
+    def now(self):
+        if self._now_fn is not None:
+            value = self._now_fn()
+            if isinstance(value, datetime):
+                return value if value.tzinfo else value.replace(tzinfo=self.tz)
+        return datetime.now(self.tz)
+
+    def _owner(self, ctx):
+        return str((ctx or {}).get("owner_id", "local"))
+
+    def _session(self, ctx):
+        return str((ctx or {}).get("session", "local"))
+
+    def _source(self, ctx):
+        return str((ctx or {}).get("source", "command"))
+
+    def resolve_lang(self, ctx, text=""):
+        owner = self._owner(ctx)
+        pref = None
+        try:
+            pref = self.store.get_pref(owner).get("lang")
+        except Exception:
+            pref = None
+        if pref in ("zh", "en"):
+            return pref
+        cfg = self.settings.reply_language
+        if cfg in ("zh", "en"):
+            return cfg
+        return "zh" if has_cjk(text) else "en"
+
+    def check_access(self, ctx, lang):
+        ctx = ctx or {}
+        if not ctx.get("enforce_whitelist"):
+            return True, None
+        if ctx.get("is_private", True):
+            owner = self._owner(ctx)
+            if owner in self.settings.private_whitelist:
+                return True, None
+            text = (
+                "无权限使用计划管理（你不在私聊白名单中）。"
+                if lang == "zh"
+                else "Not authorized: you are not in the plan private whitelist."
+            )
+            return False, text
+        gid = str(ctx.get("group_id") or "")
+        if gid and gid in self.settings.group_whitelist:
+            return True, None
+        return False, None  # 群聊未授权：静默
+
+    # ---------- entrypoints ----------
+
+    def handle(self, namespace, text, ctx=None):
+        ctx = ctx or {}
+        text = str(text or "").strip()
+        lang = self.resolve_lang(ctx, text)
+        allowed, denial = self.check_access(ctx, lang)
+        if not allowed:
+            return denial
+        try:
+            sub, args = parse_command(namespace, text)
+            with self.store.lock:
+                return self._execute(namespace, sub, args, ctx, lang)
+        except PlanError as err:
+            return self.error_text(err, lang)
+        except Exception as exc:
+            logger.error(f"plan command failed ({namespace} {text!r}): {exc}")
+            return "计划管理内部错误，请稍后再试。" if lang == "zh" else "Internal plan error, please retry."
+
+    def handle_action(self, command_name, args, ctx=None, lang=None):
+        """执行一条结构化命令（供 LLM 路由使用），返回回复文本。"""
+        ctx = ctx or {}
+        parsed = get_command(command_name)
+        if parsed is None:
+            return self.error_text(PlanError("unknown_command", command=command_name), lang or "zh")
+        namespace, sub, _meta = parsed
+        if lang is None:
+            lang = self.resolve_lang(ctx, str(args.get("title") or ""))
+        allowed, denial = self.check_access(ctx, lang)
+        if not allowed:
+            return denial
+        try:
+            normalized = validate_args(command_name, args or {})
+            with self.store.lock:
+                return self._execute(namespace, sub, normalized, ctx, lang)
+        except ValueError as exc:
+            return self.error_text(PlanError("invalid_args", arg=str(exc)), lang)
+        except PlanError as err:
+            return self.error_text(err, lang)
+        except Exception as exc:
+            logger.error(f"plan action failed ({command_name}): {exc}")
+            return "计划管理内部错误，请稍后再试。" if lang == "zh" else "Internal plan error, please retry."
+
+    def _execute(self, namespace, sub, args, ctx, lang):
+        if namespace == "plan":
+            if sub in ("add", "list", "show", "edit", "del", "export", "import", "review", "lang", "help"):
+                return getattr(self, f"_plan_{sub}")(args, ctx, lang)
+            if sub == "remind":
+                return self._remind_add(args, ctx, lang)
+            if sub == "unremind":
+                return self._unremind(args, ctx, lang)
+            if sub in ("pause", "resume", "done", "cancel", "reopen"):
+                return self._plan_transition(sub, args, ctx, lang)
+        elif namespace == "task":
+            if sub in ("add", "list", "show", "edit", "del", "help"):
+                return getattr(self, f"_task_{sub}")(args, ctx, lang)
+            if sub == "remind":
+                return self._remind_add(args, ctx, lang)
+            if sub == "unremind":
+                return self._unremind(args, ctx, lang)
+            if sub in ("start", "block", "unblock", "done", "cancel", "reopen"):
+                return self._task_transition(sub, args, ctx, lang)
+        raise PlanError("unknown_subcommand", token=sub)
+
+    # ---------- errors / formatting ----------
+
+    def _status_name(self, status, lang):
+        zh, en = STATUS_NAMES.get(status, (status, status))
+        return zh if lang == "zh" else en
+
+    def error_text(self, err, lang):
+        code = err.code
+        p = err.params
+        zh = lang == "zh"
+        if code == "usage":
+            ns = p.get("namespace", "plan")
+            sub = p.get("sub", "")
+            meta = COMMANDS.get((ns, sub), {})
+            usage = meta.get("usage_zh" if zh else "usage_en", sub)
+            prefix = f"abot {ns} "
+            return (f"用法：{prefix}{usage}" if zh else f"Usage: {prefix}{usage}")
+        texts = {
+            "unknown_subcommand": ("未知子命令：{token}", "Unknown subcommand: {token}"),
+            "unknown_field": ("未知字段：{field}", "Unknown field: {field}"),
+            "invalid_field": ("字段格式无效：{field}（应为 key=value）", "Invalid field: {field} (expected key=value)"),
+            "invalid_time": ("时间格式无效：{value}", "Invalid time: {value}"),
+            "time_passed": ("时间已过：{value}", "Time has passed: {value}"),
+            "invalid_priority": ("优先级无效（应为 1-4）：{value}", "Invalid priority (1-4): {value}"),
+            "invalid_page": ("页码无效：{value}", "Invalid page: {value}"),
+            "invalid_repeat": ("周期无效：{value}", "Invalid repeat: {value}"),
+            "invalid_lang": ("语言无效：{value}", "Invalid language: {value}"),
+            "invalid_view": ("视图无效：{value}", "Invalid view: {value}"),
+            "title_required": ("标题不能为空", "Title is required"),
+            "title_too_long": ("标题过长（最多 {max} 字符）", "Title too long (max {max} chars)"),
+            "note_too_long": ("备注过长（最多 {max} 字符）", "Note too long (max {max} chars)"),
+            "tags_too_many": ("标签过多（最多 {max} 个）", "Too many tags (max {max})"),
+            "tag_too_long": ("标签过长（最多 {max} 字符）：{tag}", "Tag too long (max {max} chars): {tag}"),
+            "not_found": ("未找到计划或任务：{id}", "Plan or task not found: {id}"),
+            "plan_not_active": ("计划已结束，不能新增任务：{id}", "Plan is not active, cannot add task: {id}"),
+            "plan_ended": ("所属计划已结束：{id}", "The parent plan has ended: {id}"),
+            "invalid_transition": (
+                "操作无效：当前状态 {from} 不能执行 {action}",
+                "Invalid operation: cannot {action} from status {from}",
+            ),
+            "no_fields": ("没有要修改的字段", "No fields to edit"),
+            "invalid_until": ("until 不能早于提醒时间", "until cannot be earlier than the reminder time"),
+            "reminder_limit": ("每个目标最多 {max} 条提醒", "At most {max} reminders per target"),
+            "reminder_not_found": ("未找到提醒：{id}", "Reminder not found: {id}"),
+            "target_closed": ("目标已结束，不能添加提醒：{id}", "Target has ended, cannot add reminder: {id}"),
+            "storage_read_only": ("计划数据只读（版本不兼容），拒绝写入", "Plan data is read-only (schema too new); write refused"),
+            "storage_write_failed": ("保存计划数据失败", "Failed to save plan data"),
+            "bad_json": ("JSON 格式无效", "Invalid JSON"),
+            "import_invalid": ("导入数据结构无效", "Invalid import structure"),
+            "import_schema": ("导入数据版本不受支持", "Unsupported import schema version"),
+            "invalid_args": ("参数无效：{arg}", "Invalid argument: {arg}"),
+            "unknown_command": ("未知命令：{command}", "Unknown command: {command}"),
+        }
+        if code == "invalid_transition":
+            params = dict(p)
+            params["from"] = self._status_name(p.get("from", ""), lang)
+            return (texts[code][0] if zh else texts[code][1]).format(**params)
+        zh_t, en_t = texts.get(code, (f"错误：{code}", f"Error: {code}"))
+        template = zh_t if zh else en_t
+        try:
+            return template.format(**p)
+        except Exception:
+            return template
+
+    def _tags(self, value):
+        raw = []
+        if isinstance(value, str):
+            raw = value.split(",")
+        elif isinstance(value, (list, tuple, set)):
+            raw = list(value)
+        out = []
+        for item in raw:
+            tag = str(item).strip().lower().lstrip("#")
+            if tag and tag not in out:
+                out.append(tag)
+        if len(out) > self.settings.max_tags:
+            raise PlanError("tags_too_many", max=self.settings.max_tags)
+        for tag in out:
+            if len(tag) > self.settings.max_tag_len:
+                raise PlanError("tag_too_long", tag=tag, max=self.settings.max_tag_len)
+        return out
+
+    def _priority(self, value):
+        if value is None or value == "":
+            return 3
+        try:
+            num = int(value)
+        except (TypeError, ValueError):
+            raise PlanError("invalid_priority", value=value)
+        if num not in (1, 2, 3, 4):
+            raise PlanError("invalid_priority", value=value)
+        return num
+
+    def _page(self, value):
+        if value is None or value == "":
+            return 1
+        try:
+            num = int(value)
+        except (TypeError, ValueError):
+            raise PlanError("invalid_page", value=value)
+        if num < 1:
+            raise PlanError("invalid_page", value=value)
+        return num
+
+    def _check_title(self, title):
+        if not title:
+            raise PlanError("title_required")
+        if len(title) > self.settings.max_title_len:
+            raise PlanError("title_too_long", max=self.settings.max_title_len)
+        return title
+
+    def _check_note(self, note):
+        if len(note) > self.settings.max_note_len:
+            raise PlanError("note_too_long", max=self.settings.max_note_len)
+        return note
+
+    def _add_history(self, item, action, **extra):
+        history = item.setdefault("history", [])
+        entry = {"ts": self.now().isoformat(), "action": action}
+        entry.update(extra)
+        history.append(entry)
+        max_history = self.settings.max_history
+        if len(history) > max_history:
+            del history[:-max_history]
+
+    def _item_due(self, item):
+        return parse_stored_dt(item.get("due_at"), self.tz)
+
+    def _overdue_days(self, item, open_statuses, now):
+        if item.get("status") not in open_statuses:
+            return 0
+        due = self._item_due(item)
+        if due is None or due >= now:
+            return 0
+        seconds = (now - due).total_seconds()
+        return max(1, int(math.ceil(seconds / 86400.0)))
+
+    def _is_overdue(self, item, open_statuses, now):
+        return self._overdue_days(item, open_statuses, now) > 0
+
+    def _plan_progress(self, plan_id):
+        tasks = [
+            t for t in self.store.all_tasks().values() if t.get("plan_id") == plan_id
+        ]
+        total = len([t for t in tasks if t.get("status") != "cancelled"])
+        if total == 0:
+            return None
+        done = len([t for t in tasks if t.get("status") == "done"])
+        return f"{done}/{total}"
+
+    def _plan_line(self, plan, lang, now):
+        zh = lang == "zh"
+        parts = [
+            STATUS_GLYPHS.get(plan.get("status"), "[?]"),
+            plan.get("id", "?"),
+            str(plan.get("title", "")),
+        ]
+        due = self._item_due(plan)
+        if due is not None:
+            parts.append((f"截止 {format_dt(due)}" if zh else f"due {format_dt(due)}"))
+        parts.append(f"P{plan.get('priority', 3)}")
+        tags = plan.get("tags") or []
+        if tags:
+            parts.append(" ".join(f"#{tag}" for tag in tags))
+        progress = self._plan_progress(plan.get("id"))
+        if progress:
+            parts.append((f"进度 {progress}" if zh else f"progress {progress}"))
+        days = self._overdue_days(plan, OPEN_PLAN_STATUSES, now)
+        if days:
+            parts.append((f"逾期 {days} 天" if zh else f"overdue {days} day(s)"))
+        return " ".join(parts)
+
+    def _task_line(self, task, lang, now):
+        zh = lang == "zh"
+        parts = [
+            STATUS_GLYPHS.get(task.get("status"), "[?]"),
+            task.get("id", "?"),
+            str(task.get("title", "")),
+        ]
+        due = self._item_due(task)
+        if due is not None:
+            parts.append(f"@{format_dt(due)}")
+        if task.get("plan_id"):
+            parts.append(f"({task.get('plan_id')})")
+        if task.get("status") == "blocked" and task.get("blocked_reason"):
+            parts.append((f"阻塞：{task['blocked_reason']}" if zh else f"blocked: {task['blocked_reason']}"))
+        days = self._overdue_days(task, OPEN_TASK_STATUSES, now)
+        if days:
+            parts.append((f"逾期 {days} 天" if zh else f"overdue {days} day(s)"))
+        return " ".join(parts)
+
+    def _tasks_of_plan(self, plan_id):
+        return [
+            t for t in self.store.all_tasks().values() if t.get("plan_id") == plan_id
+        ]
+
+    def _owned_plan(self, plan_id, owner):
+        plan = self.store.get_plan(str(plan_id or ""))
+        if not plan or str(plan.get("owner_id")) != owner:
+            raise PlanError("not_found", id=str(plan_id or ""))
+        return plan
+
+    def _owned_task(self, task_id, owner):
+        task = self.store.get_task(str(task_id or ""))
+        if not task or str(task.get("owner_id")) != owner:
+            raise PlanError("not_found", id=str(task_id or ""))
+        return task
+
+    # ---------- plan commands ----------
+
+    def _plan_add(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        title = self._check_title(str(args.get("title") or "").strip())
+        note = self._check_note(str(args.get("note") or ""))
+        priority = self._priority(args.get("priority"))
+        tags = self._tags(args.get("tags"))
+        due_dt = parse_time(args["due"], self.tz, now) if str(args.get("due") or "").strip() else None
+        with self.store.lock:
+            self.store.ensure_writable()
+            plan_id = self.store.next_id("pl_")
+            plan = {
+                "id": plan_id,
+                "owner_id": owner,
+                "session": self._session(ctx),
+                "title": title,
+                "note": note,
+                "status": "active",
+                "priority": priority,
+                "tags": tags,
+                "due_at": due_dt.isoformat() if due_dt else None,
+                "created_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "completed_at": None,
+                "source": self._source(ctx),
+                "history": [],
+            }
+            self._add_history(plan, "created")
+            self.store.put_plan(plan)
+            self.store.save()
+        extra = []
+        if due_dt:
+            extra.append(("截止 " if lang == "zh" else "due ") + format_dt(due_dt))
+        extra.append(f"P{priority}")
+        if tags:
+            extra.append(("标签 " if lang == "zh" else "tags ") + " ".join(tags))
+        suffix = "（" + "，".join(extra) + "）" if lang == "zh" else " (" + ", ".join(extra) + ")"
+        if lang == "zh":
+            return f"已添加计划 {plan_id}：{title}{suffix}"
+        return f"Plan added {plan_id}: {title}{suffix}"
+
+    def _plan_list(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        view = args.get("view") or "active"
+        valid = set(VIEW_ALIASES["plan"].values())
+        if view not in valid:
+            raise PlanError("invalid_view", value=view)
+        filter_tags = [
+            str(tag).strip().lower().lstrip("#")
+            for tag in (args.get("tags") or [])
+            if str(tag).strip()
+        ]
+        page = self._page(args.get("page"))
+        items = []
+        for plan in self.store.all_plans().values():
+            if str(plan.get("owner_id")) != owner:
+                continue
+            status = plan.get("status")
+            if view == "all":
+                ok = True
+            elif view == "active":
+                ok = status == "active"
+            elif view == "paused":
+                ok = status == "paused"
+            elif view == "done":
+                ok = status == "done"
+            elif view == "cancelled":
+                ok = status == "cancelled"
+            elif view == "overdue":
+                ok = self._is_overdue(plan, OPEN_PLAN_STATUSES, now)
+            elif view in ("today", "week"):
+                ok = self._in_time_window(plan, view, now)
+            else:
+                ok = False
+            if not ok:
+                continue
+            if filter_tags and not all(tag in (plan.get("tags") or []) for tag in filter_tags):
+                continue
+            items.append(plan)
+        items.sort(key=self._plan_sort_key)
+        lines = [
+            f"计划（{len(items)}）" if lang == "zh" else f"Plans ({len(items)})"
+        ]
+        slice_items, page, total_pages = self._paginate(items, page)
+        if not slice_items:
+            lines.append("（无）" if lang == "zh" else "(none)")
+        else:
+            lines.extend(self._plan_line(p, lang, now) for p in slice_items)
+        foot = self._page_footer("plan", page, total_pages, lang)
+        if foot:
+            lines.append(foot)
+        return "\n".join(lines)
+
+    def _plan_sort_key(self, item):
+        finished = item.get("status") in ("done", "cancelled")
+        due = self._item_due(item)
+        due_ts = due.timestamp() if due else 0
+        return (
+            1 if finished else 0,
+            0 if due else 1,
+            due_ts,
+            int(item.get("priority", 3)),
+            str(item.get("created_at", "")),
+        )
+
+    def _in_time_window(self, item, view, now):
+        status = item.get("status")
+        open_statuses = OPEN_PLAN_STATUSES if item.get("id", "").startswith("pl_") else OPEN_TASK_STATUSES
+        if status not in open_statuses:
+            return False
+        due = self._item_due(item)
+        if due is None:
+            return False
+        due_date = due.astimezone(self.tz).date() if due.tzinfo else due.date()
+        diff = (due_date - now.date()).days
+        if view == "today":
+            return diff == 0
+        return 0 <= diff <= 7
+
+    def _paginate(self, items, page):
+        page_size = self.settings.page_size
+        total = len(items)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        if page > total_pages:
+            page = total_pages
+        start = (page - 1) * page_size
+        return items[start:start + page_size], page, total_pages
+
+    def _page_footer(self, namespace, page, total_pages, lang):
+        if total_pages <= 1:
+            return ""
+        if lang == "zh":
+            if page < total_pages:
+                return f"— 第 {page}/{total_pages} 页，用 abot {namespace} list page={page + 1} 继续 —"
+            return f"— 第 {page}/{total_pages} 页 —"
+        if page < total_pages:
+            return f"— Page {page}/{total_pages}, use abot {namespace} list page={page + 1} for more —"
+        return f"— Page {page}/{total_pages} —"
+
+    def _plan_show(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        plan = self._owned_plan(args.get("id"), owner)
+        zh = lang == "zh"
+        lines = [
+            f"计划 {plan['id']}" if zh else f"Plan {plan['id']}",
+            (f"标题：{plan.get('title','')}" if zh else f"Title: {plan.get('title','')}"),
+            (
+                f"状态：{self._status_name(plan.get('status'), lang)}  P{plan.get('priority',3)}  "
+                f"截止 {format_dt(plan.get('due_at'), self.tz)}  标签 {', '.join(plan.get('tags') or []) or '无'}"
+                if zh
+                else f"Status: {self._status_name(plan.get('status'), lang)}  P{plan.get('priority',3)}  "
+                f"due {format_dt(plan.get('due_at'), self.tz)}  tags {', '.join(plan.get('tags') or []) or 'none'}"
+            ),
+        ]
+        if plan.get("note"):
+            lines.append(("备注：" if zh else "Note: ") + str(plan["note"]))
+        progress = self._plan_progress(plan["id"])
+        if progress:
+            lines.append(("进度：" if zh else "Progress: ") + progress)
+        tasks = sorted(self._tasks_of_plan(plan["id"]), key=self._plan_sort_key)
+        lines.append((f"任务（{len(tasks)}）：" if zh else f"Tasks ({len(tasks)}):"))
+        if not tasks:
+            lines.append(("（无）" if zh else "(none)"))
+        else:
+            lines.extend("  " + self._task_line(t, lang, now) for t in tasks)
+        reminders = [
+            r for r in self.store.all_reminders().values()
+            if r.get("target_id") == plan["id"] and r.get("state") != "cancelled"
+        ]
+        if reminders:
+            lines.append((f"提醒（{len(reminders)}）：" if zh else f"Reminders ({len(reminders)}):"))
+            for rem in reminders:
+                lines.append("  " + self._reminder_line(rem, lang))
+        return "\n".join(lines)
+
+    def _plan_edit(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        plan = self._owned_plan(args.get("id"), owner)
+        changed = []
+        with self.store.lock:
+            self.store.ensure_writable()
+            if "title" in args:
+                plan["title"] = self._check_title(str(args["title"]).strip())
+                changed.append("title")
+            if "note" in args:
+                plan["note"] = self._check_note(str(args["note"]))
+                changed.append("note")
+            if "due" in args:
+                value = str(args.get("due") or "").strip()
+                plan["due_at"] = parse_time(value, self.tz, self.now()).isoformat() if value else None
+                changed.append("due")
+            if "priority" in args:
+                plan["priority"] = self._priority(args["priority"])
+                changed.append("priority")
+            if "tags" in args:
+                plan["tags"] = self._tags(args["tags"])
+                changed.append("tags")
+            if not changed:
+                raise PlanError("no_fields")
+            plan["updated_at"] = self.now().isoformat()
+            self._add_history(plan, "edited", fields=changed)
+            self.store.save()
+        return (f"已更新计划 {plan['id']}" if lang == "zh" else f"Plan updated {plan['id']}")
+
+    def _plan_del(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        plan = self._owned_plan(args.get("id"), owner)
+        task_ids = [t["id"] for t in self._tasks_of_plan(plan["id"])]
+        reminders = [
+            r for r in self.store.all_reminders().values()
+            if r.get("target_id") == plan["id"] or r.get("target_id") in task_ids
+        ]
+        with self.store.lock:
+            self.store.ensure_writable()
+            for rem in reminders:
+                self.store.delete_reminder(rem["id"])
+            for task_id in task_ids:
+                self.store.delete_task(task_id)
+            self.store.delete_plan(plan["id"])
+            self.store.save()
+        if lang == "zh":
+            return f"已删除计划 {plan['id']}，及其 {len(task_ids)} 个任务、{len(reminders)} 条提醒"
+        return f"Deleted plan {plan['id']} with {len(task_ids)} task(s) and {len(reminders)} reminder(s)"
+
+    def _plan_transition(self, action, args, ctx, lang):
+        owner = self._owner(ctx)
+        plan = self._owned_plan(args.get("id"), owner)
+        table = PLAN_TRANSITIONS.get(plan.get("status"), {})
+        if action not in table:
+            raise PlanError("invalid_transition", **{"from": plan.get("status"), "action": action})
+        new_status = table[action]
+        now = self.now()
+        with self.store.lock:
+            self.store.ensure_writable()
+            old_status = plan.get("status")
+            plan["status"] = new_status
+            plan["updated_at"] = now.isoformat()
+            if new_status == "done":
+                plan["completed_at"] = now.isoformat()
+            elif new_status == "active":
+                plan["completed_at"] = None
+            self._add_history(plan, "status_changed", **{"from": old_status, "to": new_status})
+            if new_status in ("done", "cancelled"):
+                task_ids = [t["id"] for t in self._tasks_of_plan(plan["id"])]
+                self._cancel_reminders([plan["id"]] + task_ids)
+            self.store.save()
+        if action == "done":
+            return (
+                f"已完成计划 {plan['id']}：{plan.get('title', '')}"
+                if lang == "zh"
+                else f"Plan done {plan['id']}: {plan.get('title', '')}"
+            )
+        return (
+            f"状态已更新 {plan['id']}：{self._status_name(old_status, lang)} → {self._status_name(new_status, lang)}"
+            if lang == "zh"
+            else f"Updated {plan['id']}: {self._status_name(old_status, lang)} -> {self._status_name(new_status, lang)}"
+        )
+
+    def _plan_review(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        view = args.get("view") or "today"
+        if view not in ("today", "week"):
+            raise PlanError("invalid_view", value=view)
+        plans = [p for p in self.store.all_plans().values() if str(p.get("owner_id")) == owner]
+        tasks = [t for t in self.store.all_tasks().values() if str(t.get("owner_id")) == owner]
+        plan_counts = {s: 0 for s in PLAN_STATUSES}
+        for p in plans:
+            if p.get("status") in plan_counts:
+                plan_counts[p["status"]] += 1
+        task_counts = {s: 0 for s in TASK_STATUSES}
+        for t in tasks:
+            if t.get("status") in task_counts:
+                task_counts[t["status"]] += 1
+        overdue = sorted(
+            [t for t in tasks if self._is_overdue(t, OPEN_TASK_STATUSES, now)],
+            key=self._plan_sort_key,
+        )
+        window = sorted(
+            [t for t in tasks if self._in_time_window(t, view, now)],
+            key=self._plan_sort_key,
+        )
+        zh = lang == "zh"
+        lines = []
+        header = (
+            f"复盘（{now.date().isoformat()}，{'今日' if view == 'today' else '本周'}）"
+            if zh
+            else f"Review ({now.date().isoformat()}, {view})"
+        )
+        lines.append(header)
+        if zh:
+            lines.append(
+                f"计划：共 {len(plans)}（进行中 {plan_counts['active']}，暂停 {plan_counts['paused']}，"
+                f"已完成 {plan_counts['done']}，已取消 {plan_counts['cancelled']}）"
+            )
+            lines.append(
+                f"任务：共 {len(tasks)}（待办 {task_counts['todo']}，进行中 {task_counts['in_progress']}，"
+                f"阻塞 {task_counts['blocked']}，已完成 {task_counts['done']}，已取消 {task_counts['cancelled']}）"
+            )
+            lines.append(f"逾期任务（{len(overdue)}）：")
+            lines.extend("  " + self._task_line(t, lang, now) for t in overdue) if overdue else lines.append("  （无）")
+            lines.append(f"窗口到期任务（{len(window)}）：")
+            lines.extend("  " + self._task_line(t, lang, now) for t in window) if window else lines.append("  （无）")
+        else:
+            lines.append(
+                f"Plans: {len(plans)} (active {plan_counts['active']}, paused {plan_counts['paused']}, "
+                f"done {plan_counts['done']}, cancelled {plan_counts['cancelled']})"
+            )
+            lines.append(
+                f"Tasks: {len(tasks)} (todo {task_counts['todo']}, in_progress {task_counts['in_progress']}, "
+                f"blocked {task_counts['blocked']}, done {task_counts['done']}, cancelled {task_counts['cancelled']})"
+            )
+            lines.append(f"Overdue tasks ({len(overdue)}):")
+            lines.extend("  " + self._task_line(t, lang, now) for t in overdue) if overdue else lines.append("  (none)")
+            lines.append(f"Due in window ({len(window)}):")
+            lines.extend("  " + self._task_line(t, lang, now) for t in window) if window else lines.append("  (none)")
+        return "\n".join(lines)
+
+    def _plan_lang(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        try:
+            value = normalize_lang(args.get("lang"))
+        except ValueError:
+            raise PlanError("invalid_lang", value=args.get("lang"))
+        with self.store.lock:
+            self.store.ensure_writable()
+            self.store.set_pref(owner, "lang", value)
+            self.store.save()
+        if value == "zh":
+            return "语言已设置为：中文"
+        if value == "en":
+            return "Language set to: English"
+        return "语言已设置为：自动" if lang == "zh" else "Language set to: auto"
+
+    def _plan_help(self, args, ctx, lang):
+        return help_text("plan", lang)
+
+    def _plan_export(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        data = {"schema_version": SCHEMA_VERSION, "plans": {}, "tasks": {}, "reminders": {}}
+        for pid, plan in self.store.all_plans().items():
+            if str(plan.get("owner_id")) == owner:
+                data["plans"][pid] = plan
+        task_ids = set()
+        for tid, task in self.store.all_tasks().items():
+            if str(task.get("owner_id")) == owner:
+                data["tasks"][tid] = task
+                task_ids.add(tid)
+        for rid, rem in self.store.all_reminders().items():
+            if str(rem.get("owner_id")) == owner or rem.get("target_id") in task_ids or rem.get("target_id") in data["plans"]:
+                data["reminders"][rid] = rem
+        return json.dumps(data, ensure_ascii=False, indent=2)
+
+    def _plan_import(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        session = self._session(ctx)
+        raw = args.get("data")
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+            except Exception:
+                raise PlanError("bad_json")
+        elif isinstance(raw, dict):
+            data = raw
+        else:
+            raise PlanError("bad_json")
+        if not isinstance(data, dict):
+            raise PlanError("import_invalid")
+        try:
+            version = int(data.get("schema_version", SCHEMA_VERSION))
+        except (TypeError, ValueError):
+            raise PlanError("import_schema")
+        if version > SCHEMA_VERSION:
+            raise PlanError("import_schema")
+        plans_in = data.get("plans") or {}
+        tasks_in = data.get("tasks") or {}
+        rems_in = data.get("reminders") or {}
+        if not all(isinstance(c, dict) for c in (plans_in, tasks_in, rems_in)):
+            raise PlanError("import_invalid")
+        for coll in (plans_in, tasks_in, rems_in):
+            for item in coll.values():
+                if not isinstance(item, dict):
+                    raise PlanError("import_invalid")
+        now = self.now()
+        plan_count = task_count = rem_count = 0
+        with self.store.lock:
+            self.store.ensure_writable()
+            plan_map = {}
+            for old_id, src in plans_in.items():
+                old_id = str(src.get("id") or old_id)
+                existing = self.store.all_plans().get(old_id)
+                if existing is not None and str(existing.get("owner_id")) != owner:
+                    target_id = self.store.next_id("pl_")
+                else:
+                    target_id = old_id
+                plan_map[old_id] = target_id
+                plan = dict(src)
+                plan["id"] = target_id
+                plan["owner_id"] = owner
+                plan["session"] = session
+                plan["source"] = "import"
+                plan.setdefault("title", old_id)
+                plan.setdefault("note", "")
+                plan.setdefault("status", "active")
+                plan.setdefault("priority", 3)
+                plan.setdefault("tags", [])
+                plan.setdefault("due_at", None)
+                plan.setdefault("created_at", now.isoformat())
+                plan.setdefault("updated_at", now.isoformat())
+                plan.setdefault("completed_at", None)
+                plan.setdefault("history", [])
+                self.store.put_plan(plan)
+                plan_count += 1
+            task_map = {}
+            for old_id, src in tasks_in.items():
+                old_id = str(src.get("id") or old_id)
+                old_plan_id = str(src.get("plan_id") or "")
+                target_plan = plan_map.get(old_plan_id)
+                if not target_plan:
+                    existing_plan = self.store.get_plan(old_plan_id)
+                    if existing_plan is not None and str(existing_plan.get("owner_id")) == owner:
+                        target_plan = old_plan_id
+                if not target_plan:
+                    continue
+                existing = self.store.all_tasks().get(old_id)
+                if existing is not None and str(existing.get("owner_id")) != owner:
+                    target_id = self.store.next_id("tk_")
+                else:
+                    target_id = old_id
+                task_map[old_id] = target_id
+                task = dict(src)
+                task["id"] = target_id
+                task["plan_id"] = target_plan
+                task["owner_id"] = owner
+                task["session"] = session
+                task["source"] = "import"
+                task.setdefault("title", old_id)
+                task.setdefault("note", "")
+                task.setdefault("status", "todo")
+                task.setdefault("due_at", None)
+                task.setdefault("blocked_reason", None)
+                task.setdefault("created_at", now.isoformat())
+                task.setdefault("updated_at", now.isoformat())
+                task.setdefault("completed_at", None)
+                task.setdefault("history", [])
+                self.store.put_task(task)
+                task_count += 1
+            for old_id, src in rems_in.items():
+                old_id = str(src.get("id") or old_id)
+                old_target = str(src.get("target_id") or "")
+                target = plan_map.get(old_target) or task_map.get(old_target)
+                if not target:
+                    continue
+                existing = self.store.all_reminders().get(old_id)
+                if existing is not None and str(existing.get("owner_id")) != owner:
+                    target_id = self.store.next_id("rm_")
+                else:
+                    target_id = old_id
+                rem = dict(src)
+                rem["id"] = target_id
+                rem["owner_id"] = owner
+                rem["session"] = session
+                rem["target_id"] = target
+                rem["target_kind"] = "plan" if target.startswith("pl_") else "task"
+                rem.setdefault("state", "scheduled")
+                rem.setdefault("attempts", 0)
+                rem.setdefault("last_fired_at", None)
+                rem.setdefault("lang", lang)
+                rem.setdefault("repeat", "none")
+                rem.setdefault("until", None)
+                rem.setdefault("created_at", now.isoformat())
+                fire_at = rem.get("fire_at")
+                if fire_at and not rem.get("fire_at_ts"):
+                    dt = parse_stored_dt(fire_at, self.tz)
+                    rem["fire_at_ts"] = dt.timestamp() if dt else now.timestamp()
+                self.store.put_reminder(rem)
+                rem_count += 1
+            self.store.save()
+        if lang == "zh":
+            return f"已导入 {plan_count} 个计划、{task_count} 个任务、{rem_count} 条提醒"
+        return f"Imported {plan_count} plan(s), {task_count} task(s), {rem_count} reminder(s)"
+
+    # ---------- task commands ----------
+
+    def _task_add(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        plan_id = str(args.get("plan_id") or "").strip()
+        if not plan_id:
+            raise PlanError("usage", namespace="task", sub="add")
+        plan = self._owned_plan(plan_id, owner)
+        if plan.get("status") not in OPEN_PLAN_STATUSES:
+            raise PlanError("plan_not_active", id=plan_id)
+        title = str(args.get("title") or "").strip()
+        if not title:
+            count = len(self._tasks_of_plan(plan_id)) + 1
+            title = (
+                f"{plan.get('title', '')} · 第 {count} 次执行"
+                if lang == "zh"
+                else f"{plan.get('title', '')} · execution {count}"
+            )
+        title = self._check_title(title)
+        note = self._check_note(str(args.get("note") or ""))
+        due_dt = parse_time(args["due"], self.tz, now) if str(args.get("due") or "").strip() else None
+        with self.store.lock:
+            self.store.ensure_writable()
+            task_id = self.store.next_id("tk_")
+            task = {
+                "id": task_id,
+                "plan_id": plan_id,
+                "owner_id": owner,
+                "session": self._session(ctx),
+                "title": title,
+                "note": note,
+                "status": "todo",
+                "due_at": due_dt.isoformat() if due_dt else None,
+                "blocked_reason": None,
+                "created_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "completed_at": None,
+                "source": self._source(ctx),
+                "history": [],
+            }
+            self._add_history(task, "created")
+            self.store.put_task(task)
+            self.store.save()
+        if lang == "zh":
+            suffix = f"（{format_dt(due_dt)}）" if due_dt else ""
+            return f"已为 {plan_id} 添加任务 {task_id}：{title}{suffix}"
+        suffix = f" ({format_dt(due_dt)})" if due_dt else ""
+        return f"Task {task_id} added to {plan_id}: {title}{suffix}"
+
+    def _task_list(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        view = args.get("view") or "open"
+        plan_id = str(args.get("plan_id") or "").strip()
+        if plan_id:
+            self._owned_plan(plan_id, owner)
+        page = self._page(args.get("page"))
+        valid = set(VIEW_ALIASES["task"].values()) | {"open"}
+        if view not in valid:
+            raise PlanError("invalid_view", value=view)
+        items = []
+        for task in self.store.all_tasks().values():
+            if str(task.get("owner_id")) != owner:
+                continue
+            if plan_id and task.get("plan_id") != plan_id:
+                continue
+            status = task.get("status")
+            if view == "open":
+                ok = status in OPEN_TASK_STATUSES
+            elif view == "all":
+                ok = True
+            elif view in OPEN_TASK_STATUSES or view in ("done", "cancelled"):
+                ok = status == view
+            elif view == "overdue":
+                ok = self._is_overdue(task, OPEN_TASK_STATUSES, now)
+            elif view in ("today", "week"):
+                ok = self._in_time_window(task, view, now)
+            else:
+                ok = False
+            if ok:
+                items.append(task)
+        items.sort(key=self._plan_sort_key)
+        lines = [f"任务（{len(items)}）" if lang == "zh" else f"Tasks ({len(items)})"]
+        slice_items, page, total_pages = self._paginate(items, page)
+        if not slice_items:
+            lines.append("（无）" if lang == "zh" else "(none)")
+        else:
+            lines.extend(self._task_line(t, lang, now) for t in slice_items)
+        foot = self._page_footer("task", page, total_pages, lang)
+        if foot:
+            lines.append(foot)
+        return "\n".join(lines)
+
+    def _task_show(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        task = self._owned_task(args.get("id"), owner)
+        zh = lang == "zh"
+        plan = self.store.get_plan(task.get("plan_id"))
+        lines = [
+            f"任务 {task['id']}" if zh else f"Task {task['id']}",
+            (f"标题：{task.get('title','')}" if zh else f"Title: {task.get('title','')}"),
+            (
+                f"状态：{self._status_name(task.get('status'), lang)}  截止 {format_dt(task.get('due_at'), self.tz)}"
+                if zh
+                else f"Status: {self._status_name(task.get('status'), lang)}  due {format_dt(task.get('due_at'), self.tz)}"
+            ),
+        ]
+        if plan:
+            lines.append((f"所属计划：{plan.get('id')} {plan.get('title','')}" if zh else f"Plan: {plan.get('id')} {plan.get('title','')}"))
+        if task.get("note"):
+            lines.append(("备注：" if zh else "Note: ") + str(task["note"]))
+        if task.get("status") == "blocked" and task.get("blocked_reason"):
+            lines.append(("阻塞原因：" if zh else "Blocked reason: ") + str(task["blocked_reason"]))
+        reminders = [
+            r for r in self.store.all_reminders().values()
+            if r.get("target_id") == task["id"] and r.get("state") != "cancelled"
+        ]
+        if reminders:
+            lines.append((f"提醒（{len(reminders)}）：" if zh else f"Reminders ({len(reminders)}):"))
+            for rem in reminders:
+                lines.append("  " + self._reminder_line(rem, lang))
+        return "\n".join(lines)
+
+    def _task_edit(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        task = self._owned_task(args.get("id"), owner)
+        changed = []
+        with self.store.lock:
+            self.store.ensure_writable()
+            if "title" in args:
+                task["title"] = self._check_title(str(args["title"]).strip())
+                changed.append("title")
+            if "note" in args:
+                task["note"] = self._check_note(str(args["note"]))
+                changed.append("note")
+            if "due" in args:
+                value = str(args.get("due") or "").strip()
+                task["due_at"] = parse_time(value, self.tz, self.now()).isoformat() if value else None
+                changed.append("due")
+            if not changed:
+                raise PlanError("no_fields")
+            task["updated_at"] = self.now().isoformat()
+            self._add_history(task, "edited", fields=changed)
+            self.store.save()
+        return (f"已更新任务 {task['id']}" if lang == "zh" else f"Task updated {task['id']}")
+
+    def _task_del(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        task = self._owned_task(args.get("id"), owner)
+        reminders = [
+            r for r in self.store.all_reminders().values() if r.get("target_id") == task["id"]
+        ]
+        with self.store.lock:
+            self.store.ensure_writable()
+            for rem in reminders:
+                self.store.delete_reminder(rem["id"])
+            self.store.delete_task(task["id"])
+            self.store.save()
+        if lang == "zh":
+            return f"已删除任务 {task['id']}，及其 {len(reminders)} 条提醒"
+        return f"Deleted task {task['id']} with {len(reminders)} reminder(s)"
+
+    def _task_transition(self, action, args, ctx, lang):
+        owner = self._owner(ctx)
+        task = self._owned_task(args.get("id"), owner)
+        plan = self.store.get_plan(task.get("plan_id"))
+        if plan is None or str(plan.get("owner_id")) != owner:
+            raise PlanError("not_found", id=task.get("plan_id", ""))
+        if plan.get("status") in ("done", "cancelled"):
+            raise PlanError("plan_ended", id=plan["id"])
+        table = TASK_TRANSITIONS.get(task.get("status"), {})
+        if action not in table:
+            raise PlanError("invalid_transition", **{"from": task.get("status"), "action": action})
+        new_status = table[action]
+        now = self.now()
+        with self.store.lock:
+            self.store.ensure_writable()
+            old_status = task.get("status")
+            task["status"] = new_status
+            task["updated_at"] = now.isoformat()
+            if action == "block":
+                reason = str(args.get("reason") or "").strip()
+                task["blocked_reason"] = reason or None
+            elif new_status in ("in_progress", "todo", "done", "cancelled"):
+                task["blocked_reason"] = None
+            if new_status == "done":
+                task["completed_at"] = now.isoformat()
+                note = str(args.get("note") or "").strip()
+                if note:
+                    existing = str(task.get("note") or "")
+                    task["note"] = (existing + "\n" + note).strip()
+            elif action == "reopen":
+                task["completed_at"] = None
+            self._add_history(task, "status_changed", **{"from": old_status, "to": new_status})
+            if new_status in ("done", "cancelled"):
+                self._cancel_reminders([task["id"]])
+            self.store.save()
+        if action == "done":
+            return (
+                f"已完成任务 {task['id']}：{task.get('title', '')}"
+                if lang == "zh"
+                else f"Task done {task['id']}: {task.get('title', '')}"
+            )
+        return (
+            f"状态已更新 {task['id']}：{self._status_name(old_status, lang)} → {self._status_name(new_status, lang)}"
+            if lang == "zh"
+            else f"Updated {task['id']}: {self._status_name(old_status, lang)} -> {self._status_name(new_status, lang)}"
+        )
+
+    def _task_help(self, args, ctx, lang):
+        return help_text("task", lang)
+
+    # ---------- reminders ----------
+
+    def _reminder_target(self, target_id, owner):
+        target_id = str(target_id or "").strip()
+        if target_id.startswith("pl_"):
+            plan = self.store.get_plan(target_id)
+            if plan and str(plan.get("owner_id")) == owner:
+                return "plan", plan
+        elif target_id.startswith("tk_"):
+            task = self.store.get_task(target_id)
+            if task and str(task.get("owner_id")) == owner:
+                return "task", task
+        raise PlanError("not_found", id=target_id)
+
+    def _cancel_reminders(self, target_ids):
+        ids = set(target_ids)
+        for rem in self.store.all_reminders().values():
+            if rem.get("target_id") in ids and rem.get("state") == "scheduled":
+                rem["state"] = "cancelled"
+
+    def _remind_add(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        kind, target = self._reminder_target(args.get("id"), owner)
+        if target.get("status") in ("done", "cancelled"):
+            raise PlanError("target_closed", id=target["id"])
+        if kind == "task":
+            plan = self.store.get_plan(target.get("plan_id"))
+            if plan and plan.get("status") in ("done", "cancelled"):
+                raise PlanError("target_closed", id=target["id"])
+        time_value = str(args.get("time") or "").strip()
+        if not time_value:
+            raise PlanError("usage", namespace="plan", sub="remind")
+        fire_dt = parse_time(time_value, self.tz, now, allow_time_only=True)
+        if fire_dt <= now:
+            raise PlanError("time_passed", value=time_value)
+        try:
+            repeat = normalize_repeat(args.get("repeat") or "none")
+        except ValueError:
+            raise PlanError("invalid_repeat", value=args.get("repeat"))
+        until_dt = parse_until(args.get("until"), self.tz, now) if args.get("until") else None
+        if until_dt is not None and fire_dt > until_dt:
+            raise PlanError("invalid_until")
+        scheduled = len([
+            r for r in self.store.all_reminders().values()
+            if r.get("target_id") == target["id"] and r.get("state") == "scheduled"
+        ])
+        if scheduled >= self.settings.max_reminders_per_item:
+            raise PlanError("reminder_limit", max=self.settings.max_reminders_per_item)
+        with self.store.lock:
+            self.store.ensure_writable()
+            rid = self.store.next_id("rm_")
+            rem = {
+                "id": rid,
+                "target_id": target["id"],
+                "target_kind": kind,
+                "owner_id": owner,
+                "session": self._session(ctx),
+                "fire_at": fire_dt.isoformat(),
+                "fire_at_ts": fire_dt.timestamp(),
+                "repeat": repeat,
+                "until": until_dt.isoformat() if until_dt else None,
+                "state": "scheduled",
+                "attempts": 0,
+                "last_fired_at": None,
+                "lang": lang,
+                "created_at": now.isoformat(),
+            }
+            self.store.put_reminder(rem)
+            self.store.save()
+        if lang == "zh":
+            return f"已添加提醒 {rid}：{target['id']} 于 {format_dt(fire_dt)}（{REPEAT_NAMES[repeat][0]}）"
+        return f"Reminder {rid} added: {target['id']} at {format_dt(fire_dt)} ({REPEAT_NAMES[repeat][1]})"
+
+    def _unremind(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        _kind, target = self._reminder_target(args.get("id"), owner)
+        reminder_id = str(args.get("reminder_id") or "").strip()
+        with self.store.lock:
+            self.store.ensure_writable()
+            count = 0
+            if reminder_id:
+                rem = self.store.get_reminder(reminder_id)
+                if (
+                    rem is None
+                    or str(rem.get("owner_id")) != owner
+                    or rem.get("target_id") != target["id"]
+                ):
+                    raise PlanError("reminder_not_found", id=reminder_id)
+                if rem.get("state") == "scheduled":
+                    rem["state"] = "cancelled"
+                    count = 1
+            else:
+                for rem in self.store.all_reminders().values():
+                    if rem.get("target_id") == target["id"] and rem.get("state") == "scheduled":
+                        rem["state"] = "cancelled"
+                        count += 1
+            if count:
+                self.store.save()
+        if count == 0:
+            return "没有可取消的提醒" if lang == "zh" else "No scheduled reminders"
+        if lang == "zh":
+            return f"已取消 {count} 条提醒：{target['id']}"
+        return f"Cancelled {count} reminder(s): {target['id']}"
+
+    def _reminder_line(self, rem, lang):
+        zh = lang == "zh"
+        repeat_key = rem.get("repeat", "none")
+        repeat_name = REPEAT_NAMES.get(repeat_key, (repeat_key, repeat_key))[0 if zh else 1]
+        state = rem.get("state", "scheduled")
+        state_names = {
+            "scheduled": ("待触发", "scheduled"),
+            "fired": ("已触发", "fired"),
+            "cancelled": ("已取消", "cancelled"),
+            "missed": ("已错过", "missed"),
+        }
+        state_name = state_names.get(state, (state, state))[0 if zh else 1]
+        return f"⏰ {format_dt(rem.get('fire_at'), self.tz)} {repeat_name} {state_name}"
+
+    def reminder_targets(self, rem):
+        """供调度器读取提醒目标，返回 (kind, target) 或 (None, None)。"""
+        if rem.get("target_kind") == "plan":
+            return "plan", self.store.get_plan(rem.get("target_id"))
+        return "task", self.store.get_task(rem.get("target_id"))
+
+    def reminder_text(self, rem, target):
+        lang = rem.get("lang") if rem.get("lang") in ("zh", "en") else "zh"
+        title = str(target.get("title", ""))
+        due = format_dt(target.get("due_at"), self.tz) if target.get("due_at") else None
+        if rem.get("target_kind") == "plan":
+            if lang == "zh":
+                return f"⏰ 计划提醒：{title}（截止 {due}）" if due else f"⏰ 计划提醒：{title}"
+            return f"⏰ Plan reminder: {title} (due {due})" if due else f"⏰ Plan reminder: {title}"
+        if lang == "zh":
+            return f"⏰ 任务提醒：{title}（{due}）" if due else f"⏰ 任务提醒：{title}"
+        return f"⏰ Task reminder: {title} ({due})" if due else f"⏰ Task reminder: {title}"

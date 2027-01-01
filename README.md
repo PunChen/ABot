@@ -11,6 +11,7 @@
 | 记录 RECORD | 记录用户语录，`summary` 命令把记录汇总进知识库 |
 | 语音 | 语音输入（Record/silk → wav → ASR）、语音回复（TTS，`voice on` 开启） |
 | 多语言 | `lang chinese|english` 控制识别语言与 TTS 音色 |
+| 计划管理 | **计划**（整体计划）→ **任务**（每次实际执行）；中英双语命令；提醒主动推送；LLM 自然语言路由；私聊/群聊白名单 |
 
 ## 快速开始
 
@@ -34,6 +35,10 @@ abot crawl <url>             从网页学习（抓正文→提名词→维基百
 abot lang <chinese|english>  设置语音语言
 abot voice <on|off>          开启/关闭语音回复
 abot voice <private|group>   语音输入作用域（默认仅私聊）
+abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
+abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
+abot 计划 <子命令> ...       同上（中文关键字）
+abot 任务 <子命令> ...       同上（中文关键字）
 abot stop                    停止并保存
 abot help                    显示帮助
 ```
@@ -51,6 +56,61 @@ abot help                    显示帮助
   Windows 自带中文音色（如 Huihui）；Linux 需安装 espeak-ng。
 - **QQ 语音格式**：aiocqhttp 收到的语音常为 silk，需 `pip install pilk` 转码；
   装有 ffmpeg 时 amr/mp3 等格式也能自动转换。
+
+## 计划管理
+
+**概念**：`计划（plan）` 是整体目标（如“每周写周报”），`任务（task）` 是计划的每一次实际执行（如“本周写周报”），任务必须属于某个计划。
+
+### 快速示例
+
+```
+abot plan add 每周写周报 | due=2026-12-31 | prio=2 | tag=work
+abot 计划 添加 每周写周报 | 截止=2026-12-31 | 优先级=2 | 标签=work
+abot task add pl_000001 | title=第 1 周写周报 | due=2026-12-12 18:00
+abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 截止=2026-12-12 18:00
+abot plan list week
+abot task list overdue
+abot task done tk_000002 进展顺利
+abot plan remind tk_000002 2026-12-12 17:00 | every=none
+abot plan show pl_000001
+abot plan review week
+```
+
+- 命令与参数支持中英文关键字（`plan`/`计划`、`task`/`任务`、`add`/`添加`、`due`/`截止` 等）；
+- 计划状态：`active/paused/done/cancelled`；任务状态：`todo/in_progress/blocked/done/cancelled`；
+- 计划进度 = 已完成任务 / 非取消任务；
+- 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。
+
+### 白名单（权限）
+
+- 私聊白名单默认仅主人 QQ `1782436063`：`plan_private_whitelist`；
+- 群聊白名单默认空：`plan_group_whitelist`（填入群号后生效；未授权群聊静默忽略）；
+- 白名单通过后仍按用户隔离各自计划；
+- 配置位置：AstrBot WebUI → 插件 → ABot → 配置（由 `_conf_schema.json` 生成）。
+
+### 自然语言（LLM 路由）
+
+在 `talk` 模式下，消息不被关键字命令命中时，会交给已配置的 AstrBot 对话模型判断意图并路由（计划创建 / 任务查询 / 状态更新等）；执行仍走白名单、权限与参数校验。
+
+```
+abot 帮我建一个每周写周报的计划，截止到 12 月底
+abot 在周报计划里加一个任务，这周五写初稿
+abot 我有哪些任务逾期了
+abot 这周五的周报写完了，进展顺利
+```
+
+- 需要 AstrBot 已配置并启用**对话模型 Provider**；可在 ABot 插件配置中指定 `plan_llm_provider_id`（留空=使用当前会话默认模型）；
+- LLM 只做路由与参数抽取，不直接读写数据；`plan.del` / `task.del` / `plan.import` / `plan.export` 不能经自然语言执行（必须用关键字命令）；
+- 未配置 provider / 超时 / 非法 JSON 时自动回退到关键字解析或普通对话，不影响关键字命令；
+- 主要配置项：`plan_nl_enabled`、`plan_llm_enabled`、`plan_llm_provider_id`、`plan_llm_timeout_s`、`plan_llm_confidence_threshold`、`plan_reply_language` 等（详见 WebUI 插件配置说明）。
+
+### 提醒
+
+`abot plan remind <目标ID> <时间> [| every=none|daily|weekly|monthly | until=YYYY-MM-DD]`；到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。时间支持 `YYYY-MM-DD [HH:MM]`、`今天/明天/today/tomorrow`、`+Nd`。目标可以是计划（`pl_*`）或任务（`tk_*`）。
+
+### 数据文件
+
+- `plan_utils/data/plans.json`（用户数据，已加入 `.gitignore`）
 
 ## 可选依赖
 
@@ -75,6 +135,7 @@ python tests/run_tests.py
 
 - `db_utils/data.json`：知识词条（`问题: 回答`，回答可为字符串或多答案数组）
 - `db_utils/record.json`：语录记录
+- `plan_utils/data/plans.json`：计划/任务/提醒/语言偏好（用户数据，已忽略提交）
 
 ---
 

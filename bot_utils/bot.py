@@ -8,6 +8,10 @@ from ..lang_utils import language
 from ..mode_utils.learn import LearnMode
 from ..mode_utils.record import RecordMode
 from ..mode_utils.talk import TalkMode
+from ..plan_utils.constants import PlanSettings
+from ..plan_utils.provider import AstrBotProvider
+from ..plan_utils.router import PlanRouter
+from ..plan_utils.service import PlanService
 from astrbot.api import logger
 
 status_lock = threading.Lock()
@@ -25,7 +29,14 @@ _LANGUAGE_ALIASES = {
 
 
 class Bot:
-    def __init__(self, db_inst=None):
+    def __init__(
+        self,
+        db_inst=None,
+        settings=None,
+        context=None,
+        plan_service=None,
+        plan_router=None,
+    ):
         self.status = BotStatus.INIT
         self.db_inst = db_inst if db_inst is not None else database.DB()
         self.running = False
@@ -34,6 +45,23 @@ class Bot:
         self.voice_reply = False
         # 语音输入作用域: True=仅私聊, False=群聊也响应
         self.voice_scope_private = True
+        # 计划管理：设置、服务与 LLM 自然语言路由
+        self.plan_settings = settings if settings is not None else PlanSettings.from_config(None)
+        self.plan_service = (
+            plan_service
+            if plan_service is not None
+            else PlanService(settings=self.plan_settings)
+        )
+        if plan_router is not None:
+            self.plan_router = plan_router
+        elif context is not None:
+            self.plan_router = PlanRouter(
+                self.plan_service,
+                self.plan_settings,
+                AstrBotProvider(context, self.plan_settings),
+            )
+        else:
+            self.plan_router = None
         self.modes = {
             BotStatus.TALK: TalkMode(),
             BotStatus.RECORD: RecordMode(),
@@ -130,3 +158,24 @@ class Bot:
 
     def learn_url(self, url):
         return self.db_inst.learn_url(url)
+
+    # ---------- 计划管理 ----------
+
+    def on_plan(self, args, ctx=None):
+        return self.plan_service.handle("plan", args, ctx)
+
+    def on_task(self, args, ctx=None):
+        return self.plan_service.handle("task", args, ctx)
+
+    def should_route_nl(self):
+        return (
+            self.is_running()
+            and self.status == BotStatus.TALK
+            and self.plan_router is not None
+            and self.plan_settings.is_llm_active()
+        )
+
+    async def route_natural_language(self, text, ctx=None):
+        if not self.should_route_nl():
+            return None
+        return await self.plan_router.handle_natural_language(text, ctx)

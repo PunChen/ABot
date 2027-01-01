@@ -1,5 +1,11 @@
 from enum import Enum
 
+# 命令关键字别名（中文关键字）：在 Command.match 中归一化
+_COMMAND_ALIASES = {
+    "计划": "plan",
+    "任务": "task",
+}
+
 
 class Command(Enum):
     SWITCH = "switch"
@@ -11,6 +17,8 @@ class Command(Enum):
     LANG = "lang"
     VOICE = "voice"
     CRAWL = "crawl"
+    PLAN = "plan"
+    TASK = "task"
 
     @staticmethod
     def values():
@@ -22,9 +30,10 @@ class Command(Enum):
         if not text:
             return None, text
         parts = text.split(None, 1)
-        first = parts[0].lower()
+        first = parts[0]
         rest = parts[1] if len(parts) > 1 else ""
+        target = _COMMAND_ALIASES.get(first, first.lower())
         for cmd in Command:
-            if cmd.value == first:
+            if cmd.value == target:
                 return cmd, rest
         return None, text

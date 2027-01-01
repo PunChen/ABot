@@ -1,0 +1,658 @@
+# -*- coding: utf-8 -*-
+"""计划管理命令注册表（唯一事实来源）。
+
+关键字解析、帮助文本、LLM 路由 schema 均从本模块生成。
+"""
+from __future__ import annotations
+
+from .constants import DEFAULT_NL_ALLOW_COMMANDS
+
+NAMESPACE_ALIASES = {
+    "plan": "plan",
+    "计划": "plan",
+    "task": "task",
+    "任务": "task",
+}
+
+FIELD_ALIASES = {
+    "due": "due",
+    "截止": "due",
+    "time": "time",
+    "时间": "time",
+    "prio": "priority",
+    "priority": "priority",
+    "优先级": "priority",
+    "tag": "tags",
+    "tags": "tags",
+    "标签": "tags",
+    "note": "note",
+    "备注": "note",
+    "title": "title",
+    "标题": "title",
+    "every": "repeat",
+    "repeat": "repeat",
+    "周期": "repeat",
+    "until": "until",
+    "直到": "until",
+    "page": "page",
+    "页": "page",
+    "rm": "reminder_id",
+    "reminder_id": "reminder_id",
+    "提醒": "reminder_id",
+    "plan": "plan_id",
+    "plan_id": "plan_id",
+    "计划": "plan_id",
+    "view": "view",
+    "视图": "view",
+    "reason": "reason",
+    "原因": "reason",
+    "lang": "lang",
+    "语言": "lang",
+    "id": "id",
+    "编号": "id",
+    "data": "data",
+    "数据": "data",
+}
+
+REPEAT_ALIASES = {
+    "none": "none",
+    "无": "none",
+    "daily": "daily",
+    "每日": "daily",
+    "每天": "daily",
+    "weekly": "weekly",
+    "每周": "weekly",
+    "monthly": "monthly",
+    "每月": "monthly",
+}
+
+LANG_ALIASES = {
+    "auto": "auto",
+    "自动": "auto",
+    "zh": "zh",
+    "中文": "zh",
+    "en": "en",
+    "英文": "en",
+}
+
+VIEW_ALIASES = {
+    "plan": {
+        "all": "all",
+        "全部": "all",
+        "today": "today",
+        "今天": "today",
+        "week": "week",
+        "本周": "week",
+        "overdue": "overdue",
+        "逾期": "overdue",
+        "active": "active",
+        "进行中": "active",
+        "paused": "paused",
+        "暂停": "paused",
+        "done": "done",
+        "已完成": "done",
+        "cancelled": "cancelled",
+        "已取消": "cancelled",
+    },
+    "task": {
+        "all": "all",
+        "全部": "all",
+        "today": "today",
+        "今天": "today",
+        "week": "week",
+        "本周": "week",
+        "overdue": "overdue",
+        "逾期": "overdue",
+        "todo": "todo",
+        "待办": "todo",
+        "in_progress": "in_progress",
+        "进行中": "in_progress",
+        "blocked": "blocked",
+        "阻塞": "blocked",
+        "done": "done",
+        "已完成": "done",
+        "cancelled": "cancelled",
+        "已取消": "cancelled",
+    },
+}
+
+VIEW_NAMES = {
+    "plan": {
+        "all": ("全部", "all"),
+        "today": ("今天", "today"),
+        "week": ("本周", "week"),
+        "overdue": ("逾期", "overdue"),
+        "active": ("进行中", "active"),
+        "paused": ("暂停", "paused"),
+        "done": ("已完成", "done"),
+        "cancelled": ("已取消", "cancelled"),
+    },
+    "task": {
+        "all": ("全部", "all"),
+        "today": ("今天", "today"),
+        "week": ("本周", "week"),
+        "overdue": ("逾期", "overdue"),
+        "todo": ("待办", "todo"),
+        "in_progress": ("进行中", "in_progress"),
+        "blocked": ("阻塞", "blocked"),
+        "done": ("已完成", "done"),
+        "cancelled": ("已取消", "cancelled"),
+    },
+}
+
+# ---------------- command registry ----------------
+# spec: type in string/int/float/bool/list/object; required bool; enum optional; items optional
+
+COMMANDS = {
+    # ----- plan -----
+    ("plan", "add"): {
+        "aliases": ["添加", "新增", "新建"],
+        "args": {
+            "title": {"type": "string", "required": True},
+            "due": {"type": "string"},
+            "priority": {"type": "integer", "enum": [1, 2, 3, 4]},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
+        },
+        "desc_zh": "创建整体计划",
+        "desc_en": "Create an overall plan",
+        "usage_zh": "add <标题> [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
+        "usage_en": "add <title> [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
+    },
+    ("plan", "list"): {
+        "aliases": ["列表"],
+        "args": {
+            "view": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "page": {"type": "integer"},
+        },
+        "desc_zh": "列出计划",
+        "desc_en": "List plans",
+        "usage_zh": "list [all|today|week|overdue|active|paused|done|cancelled] [| tag=... | page=N]",
+        "usage_en": "list [all|today|week|overdue|active|paused|done|cancelled] [| tag=... | page=N]",
+    },
+    ("plan", "show"): {
+        "aliases": ["详情", "显示"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "查看计划详情（含任务与提醒）",
+        "desc_en": "Show a plan with its tasks and reminders",
+        "usage_zh": "show <id>",
+        "usage_en": "show <id>",
+    },
+    ("plan", "edit"): {
+        "aliases": ["编辑", "修改"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "title": {"type": "string"},
+            "note": {"type": "string"},
+            "due": {"type": "string"},
+            "priority": {"type": "integer", "enum": [1, 2, 3, 4]},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        },
+        "desc_zh": "修改计划字段",
+        "desc_en": "Edit plan fields",
+        "usage_zh": "edit <id> | title=... | note=... | due=... | prio=... | tag=...",
+        "usage_en": "edit <id> | title=... | note=... | due=... | prio=... | tag=...",
+    },
+    ("plan", "del"): {
+        "aliases": ["delete", "删除"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "删除计划（级联任务与提醒）",
+        "desc_en": "Delete a plan (cascade tasks and reminders)",
+        "usage_zh": "del <id>",
+        "usage_en": "del <id>",
+    },
+    ("plan", "pause"): {
+        "aliases": ["暂停"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "暂停计划",
+        "desc_en": "Pause a plan",
+        "usage_zh": "pause <id>",
+        "usage_en": "pause <id>",
+    },
+    ("plan", "resume"): {
+        "aliases": ["继续", "恢复"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "恢复暂停的计划",
+        "desc_en": "Resume a paused plan",
+        "usage_zh": "resume <id>",
+        "usage_en": "resume <id>",
+    },
+    ("plan", "done"): {
+        "aliases": ["完成"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "完成计划",
+        "desc_en": "Mark a plan done",
+        "usage_zh": "done <id>",
+        "usage_en": "done <id>",
+    },
+    ("plan", "cancel"): {
+        "aliases": ["取消"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "取消计划",
+        "desc_en": "Cancel a plan",
+        "usage_zh": "cancel <id>",
+        "usage_en": "cancel <id>",
+    },
+    ("plan", "reopen"): {
+        "aliases": ["重开", "重新打开"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "重新打开已完成/已取消的计划",
+        "desc_en": "Reopen a done/cancelled plan",
+        "usage_zh": "reopen <id>",
+        "usage_en": "reopen <id>",
+    },
+    ("plan", "remind"): {
+        "aliases": ["提醒"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "time": {"type": "string", "required": True},
+            "repeat": {"type": "string", "enum": ["none", "daily", "weekly", "monthly"]},
+            "until": {"type": "string"},
+        },
+        "desc_zh": "为目标（计划或任务）添加提醒",
+        "desc_en": "Add a reminder for a plan or task",
+        "usage_zh": "remind <目标ID> <时间> [| every=none|daily|weekly|monthly | until=YYYY-MM-DD]",
+        "usage_en": "remind <target_id> <time> [| every=none|daily|weekly|monthly | until=YYYY-MM-DD]",
+    },
+    ("plan", "unremind"): {
+        "aliases": ["remind off", "取消提醒", "关闭提醒"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "reminder_id": {"type": "string"},
+        },
+        "desc_zh": "取消目标提醒",
+        "desc_en": "Cancel reminders of a target",
+        "usage_zh": "unremind <目标ID> [| rm=<提醒ID>]",
+        "usage_en": "unremind <target_id> [| rm=<reminder_id>]",
+    },
+    ("plan", "export"): {
+        "aliases": ["导出"],
+        "args": {},
+        "desc_zh": "导出当前用户数据为 JSON",
+        "desc_en": "Export current user data as JSON",
+        "usage_zh": "export",
+        "usage_en": "export",
+    },
+    ("plan", "import"): {
+        "aliases": ["导入"],
+        "args": {"data": {"type": "object", "required": True}},
+        "desc_zh": "导入 JSON 数据",
+        "desc_en": "Import JSON data",
+        "usage_zh": "import <JSON>",
+        "usage_en": "import <JSON>",
+    },
+    ("plan", "review"): {
+        "aliases": ["复盘", "总结"],
+        "args": {"view": {"type": "string"}},
+        "desc_zh": "汇总统计（今日/本周）",
+        "desc_en": "Review summary (today/week)",
+        "usage_zh": "review [today|week]",
+        "usage_en": "review [today|week]",
+    },
+    ("plan", "lang"): {
+        "aliases": ["语言"],
+        "args": {"lang": {"type": "string", "required": True}},
+        "desc_zh": "设置回复语言",
+        "desc_en": "Set reply language",
+        "usage_zh": "lang auto|zh|en",
+        "usage_en": "lang auto|zh|en",
+    },
+    ("plan", "help"): {
+        "aliases": ["帮助"],
+        "args": {},
+        "desc_zh": "显示计划管理帮助",
+        "desc_en": "Show plan help",
+        "usage_zh": "help",
+        "usage_en": "help",
+    },
+    # ----- task -----
+    ("task", "add"): {
+        "aliases": ["添加", "新增", "新建"],
+        "args": {
+            "plan_id": {"type": "string", "required": True},
+            "title": {"type": "string"},
+            "due": {"type": "string"},
+            "note": {"type": "string"},
+        },
+        "desc_zh": "为计划创建一次实际执行任务",
+        "desc_en": "Add an execution task to a plan",
+        "usage_zh": "add <plan_id> [| title=... | due=... | note=...]",
+        "usage_en": "add <plan_id> [| title=... | due=... | note=...]",
+    },
+    ("task", "list"): {
+        "aliases": ["列表"],
+        "args": {
+            "plan_id": {"type": "string"},
+            "view": {"type": "string"},
+            "page": {"type": "integer"},
+        },
+        "desc_zh": "列出任务",
+        "desc_en": "List tasks",
+        "usage_zh": "list [plan_id|all|today|week|overdue|todo|in_progress|blocked|done|cancelled] [| page=N]",
+        "usage_en": "list [plan_id|all|today|week|overdue|todo|in_progress|blocked|done|cancelled] [| page=N]",
+    },
+    ("task", "show"): {
+        "aliases": ["详情", "显示"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "查看任务详情",
+        "desc_en": "Show a task",
+        "usage_zh": "show <id>",
+        "usage_en": "show <id>",
+    },
+    ("task", "start"): {
+        "aliases": ["开始"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "开始任务（待办 → 进行中）",
+        "desc_en": "Start a task (todo -> in_progress)",
+        "usage_zh": "start <id>",
+        "usage_en": "start <id>",
+    },
+    ("task", "block"): {
+        "aliases": ["阻塞"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "reason": {"type": "string"},
+        },
+        "desc_zh": "阻塞任务（可带原因）",
+        "desc_en": "Block a task (optional reason)",
+        "usage_zh": "block <id> [原因]",
+        "usage_en": "block <id> [reason]",
+    },
+    ("task", "unblock"): {
+        "aliases": ["解除阻塞"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "解除阻塞",
+        "desc_en": "Unblock a task",
+        "usage_zh": "unblock <id>",
+        "usage_en": "unblock <id>",
+    },
+    ("task", "done"): {
+        "aliases": ["完成"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "note": {"type": "string"},
+        },
+        "desc_zh": "完成任务（可带备注）",
+        "desc_en": "Mark a task done (optional note)",
+        "usage_zh": "done <id> [备注]",
+        "usage_en": "done <id> [note]",
+    },
+    ("task", "cancel"): {
+        "aliases": ["取消"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "取消任务",
+        "desc_en": "Cancel a task",
+        "usage_zh": "cancel <id>",
+        "usage_en": "cancel <id>",
+    },
+    ("task", "reopen"): {
+        "aliases": ["重开", "重新打开"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "重开已完成/已取消的任务",
+        "desc_en": "Reopen a done/cancelled task",
+        "usage_zh": "reopen <id>",
+        "usage_en": "reopen <id>",
+    },
+    ("task", "edit"): {
+        "aliases": ["编辑", "修改"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "title": {"type": "string"},
+            "note": {"type": "string"},
+            "due": {"type": "string"},
+        },
+        "desc_zh": "修改任务字段",
+        "desc_en": "Edit task fields",
+        "usage_zh": "edit <id> | title=... | note=... | due=...",
+        "usage_en": "edit <id> | title=... | note=... | due=...",
+    },
+    ("task", "del"): {
+        "aliases": ["delete", "删除"],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "删除任务（级联提醒）",
+        "desc_en": "Delete a task (cascade reminders)",
+        "usage_zh": "del <id>",
+        "usage_en": "del <id>",
+    },
+    ("task", "remind"): {
+        "aliases": ["提醒"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "time": {"type": "string", "required": True},
+            "repeat": {"type": "string", "enum": ["none", "daily", "weekly", "monthly"]},
+            "until": {"type": "string"},
+        },
+        "desc_zh": "为计划/任务添加提醒",
+        "desc_en": "Add a reminder for a plan or task",
+        "usage_zh": "remind <目标ID> <时间> [| every=...]",
+        "usage_en": "remind <target_id> <time> [| every=...]",
+    },
+    ("task", "unremind"): {
+        "aliases": ["remind off", "取消提醒", "关闭提醒"],
+        "args": {
+            "id": {"type": "string", "required": True},
+            "reminder_id": {"type": "string"},
+        },
+        "desc_zh": "取消目标提醒",
+        "desc_en": "Cancel reminders of a target",
+        "usage_zh": "unremind <目标ID> [| rm=<提醒ID>]",
+        "usage_en": "unremind <target_id> [| rm=<reminder_id>]",
+    },
+    ("task", "help"): {
+        "aliases": ["帮助"],
+        "args": {},
+        "desc_zh": "显示任务管理帮助",
+        "desc_en": "Show task help",
+        "usage_zh": "help",
+        "usage_en": "help",
+    },
+}
+
+
+def _lookup_alias(table, token):
+    if token is None:
+        return None
+    raw = str(token).strip()
+    if not raw:
+        return None
+    if raw in table:
+        return table[raw]
+    low = raw.lower()
+    if low in table:
+        return table[low]
+    return None
+
+
+def resolve_subcommand(namespace, token):
+    raw = str(token or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    for (ns, name), meta in COMMANDS.items():
+        if ns != namespace:
+            continue
+        if low == name:
+            return name
+        for alias in meta.get("aliases", []):
+            if alias == raw or alias.lower() == low:
+                return name
+    return None
+
+
+def normalize_field_key(field):
+    key = str(field or "").strip()
+    if not key:
+        return None
+    if key in FIELD_ALIASES:
+        return FIELD_ALIASES[key]
+    return FIELD_ALIASES.get(key.lower())
+
+
+def normalize_repeat(value):
+    val = _lookup_alias(REPEAT_ALIASES, value)
+    if val is None:
+        raise ValueError(str(value))
+    return val
+
+
+def normalize_lang(value):
+    val = _lookup_alias(LANG_ALIASES, value)
+    if val is None:
+        raise ValueError(str(value))
+    return val
+
+
+def resolve_view(namespace, token):
+    return _lookup_alias(VIEW_ALIASES.get(namespace, {}), token)
+
+
+def default_view(namespace):
+    return "active" if namespace == "plan" else "open"
+
+
+def get_command(command_name):
+    if "." not in str(command_name or ""):
+        return None
+    ns, name = str(command_name).split(".", 1)
+    meta = COMMANDS.get((ns, name))
+    if meta is None:
+        return None
+    return ns, name, meta
+
+
+def all_command_names():
+    return [f"{ns}.{name}" for (ns, name) in COMMANDS.keys()]
+
+
+def allowed_commands(config_allowed):
+    names = list(config_allowed) if config_allowed else list(DEFAULT_NL_ALLOW_COMMANDS)
+    return [name for name in names if get_command(name) is not None]
+
+
+def _convert_arg(ns, key, spec, value):
+    if value is None:
+        return None
+    typ = spec.get("type", "string")
+    if typ == "integer":
+        if isinstance(value, bool):
+            raise ValueError(key)
+        try:
+            num = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(key)
+        allowed = spec.get("enum")
+        if allowed is not None and num not in allowed:
+            raise ValueError(key)
+        return num
+    if typ == "float":
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ValueError(key)
+    if typ == "bool":
+        if isinstance(value, bool):
+            return value
+        low = str(value).strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(key)
+    if typ == "array":
+        if isinstance(value, str):
+            items = [part.strip() for part in value.split(",") if part.strip()]
+        elif isinstance(value, (list, tuple, set)):
+            items = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            raise ValueError(key)
+        return items
+    if typ == "object":
+        if isinstance(value, (dict, list)):
+            return value
+        return value
+    # string
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return value
+
+
+def validate_args(command_name, raw_args):
+    """校验并规范化 LLM/结构化参数，返回 canonical 参数 dict。
+
+    失败抛出 ValueError（参数名），由 router 转成重试/澄清。
+    """
+    parsed = get_command(command_name)
+    if parsed is None:
+        raise ValueError("command")
+    ns, name, meta = parsed
+    specs = meta.get("args", {})
+    source = raw_args if isinstance(raw_args, dict) else {}
+    out = {}
+    for key, value in source.items():
+        canonical = normalize_field_key(key)
+        if canonical is None or canonical not in specs:
+            raise ValueError(str(key))
+        if value is None or value == "":
+            if specs[canonical].get("required"):
+                raise ValueError(str(key))
+            continue
+        out[canonical] = _convert_arg(ns, canonical, specs[canonical], value)
+    for arg_name, spec in specs.items():
+        if spec.get("required") and arg_name not in out:
+            raise ValueError(arg_name)
+    # normalize enum-valued fields
+    if "repeat" in out:
+        out["repeat"] = normalize_repeat(out["repeat"])
+    if "lang" in out:
+        out["lang"] = normalize_lang(out["lang"])
+    if "view" in out:
+        view = resolve_view(ns, out["view"])
+        if view is None:
+            raise ValueError("view")
+        out["view"] = view
+    return out
+
+
+def nl_schema(allowed_names):
+    allowed = set(allowed_names)
+    schema = []
+    for (ns, name), meta in COMMANDS.items():
+        full = f"{ns}.{name}"
+        if full not in allowed:
+            continue
+        args = {}
+        for arg_name, spec in meta.get("args", {}).items():
+            entry = {"type": spec.get("type", "string")}
+            if spec.get("required"):
+                entry["required"] = True
+            if spec.get("enum"):
+                entry["enum"] = spec["enum"]
+            args[arg_name] = entry
+        schema.append(
+            {
+                "name": full,
+                "description": f"{meta['desc_zh']} / {meta['desc_en']}",
+                "args": args,
+            }
+        )
+    return schema
+
+
+def help_text(namespace, lang="zh"):
+    lines = []
+    if lang == "zh":
+        lines.append(f"计划管理命令（abot {namespace} ...）：")
+    else:
+        lines.append(f"Plan management commands (abot {namespace} ...):")
+    for (ns, name), meta in COMMANDS.items():
+        if ns != namespace:
+            continue
+        usage = meta["usage_zh"] if lang == "zh" else meta["usage_en"]
+        desc = meta["desc_zh"] if lang == "zh" else meta["desc_en"]
+        zh_aliases = [a for a in meta.get("aliases", []) if any("\u4e00" <= ch <= "\u9fff" for ch in a)]
+        alias_txt = ""
+        if zh_aliases and lang == "zh":
+            alias_txt = "（别名：" + " / ".join(zh_aliases) + "）"
+        lines.append(f"  {usage} — {desc}{alias_txt}")
+    return "\n".join(lines)

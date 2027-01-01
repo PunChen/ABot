@@ -11,11 +11,21 @@ import astrbot.api.message_components as Comp
 from .bot_utils.bot import Bot
 from .command_utils.Command import Command
 from .lang_utils import language
+from .plan_utils.constants import PlanSettings
+from .plan_utils.scheduler import ReminderScheduler
 from astrbot.api import logger
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star
 
+try:
+    from astrbot.api import AstrBotConfig
+except ImportError:  # 兼容没有导出 AstrBotConfig 的旧环境
+    AstrBotConfig = object
+
 bot = None
+plugin_config = None
+plugin_context = None
+_scheduler = None
 
 # 语音回复朗读上限(字符), 防止整段列表/帮助被朗读导致长时间阻塞
 TTS_MAX_CHARS = 200
@@ -30,6 +40,8 @@ HELP_TEXT = """abot commands:
   abot lang <chinese|english>  language for voice
   abot voice <on|off>          reply with voice
   abot voice <private|group>   voice input scope
+  abot plan <sub>              plan management (see 'abot plan help')
+  abot task <sub>              task management (see 'abot task help')
   abot stop                    stop abot and save
   abot help                    show this help
 learn mode: 'abot <question> => <answer>' or 'abot <url>'"""
@@ -38,13 +50,15 @@ learn mode: 'abot <question> => <answer>' or 'abot <url>'"""
 def _ensure_bot():
     global bot
     if bot is None:
-        bot = Bot()
+        settings = PlanSettings.from_config(plugin_config)
+        bot = Bot(settings=settings, context=plugin_context)
         bot.set_running(True)
     return bot
 
 
-def process_event(text):
+def process_event(text, ctx=None):
     """同步命令分发与对话入口(插件线程池与 CLI 共用)。"""
+    ctx = ctx or {}
     text = (text or "").strip()
     if not text:
         return HELP_TEXT
@@ -84,8 +98,31 @@ def process_event(text):
         return bot.set_voice_reply(value)
     if cmd == Command.CRAWL:
         return bot.learn_url(args.strip())
+    if cmd == Command.PLAN:
+        return bot.on_plan(args, ctx)
+    if cmd == Command.TASK:
+        return bot.on_task(args, ctx)
     # 普通文本: 按当前模式处理
     return bot.on_text(text)
+
+
+async def handle_message(text, ctx=None):
+    """异步入口：关键字命令走同步分发；否则 TALK 模式下尝试 LLM 自然语言路由。"""
+    ctx = ctx or {}
+    text = (text or "").strip()
+    if not text:
+        return HELP_TEXT
+    current = _ensure_bot()
+    cmd, _args = Command.match(text)
+    if cmd is None:
+        try:
+            routed = await current.route_natural_language(text, ctx)
+        except Exception as exc:
+            logger.warning(f"natural language routing failed: {exc}")
+            routed = None
+        if routed is not None:
+            return routed
+    return await asyncio.to_thread(process_event, text, ctx)
 
 
 # ---------- 语音消息辅助 ----------
@@ -149,15 +186,55 @@ def _extract_voice_source(event):
     return None
 
 
+def _event_ctx(event):
+    return {
+        "owner_id": str(event.get_sender_id()),
+        "session": event.unified_msg_origin,
+        "is_private": _is_private_chat(event),
+        "group_id": str(event.get_group_id() or ""),
+        "enforce_whitelist": True,
+    }
+
+
 class ABot(Star):
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: AstrBotConfig = None):
         super().__init__(context)
+        global plugin_config, plugin_context
+        plugin_config = config
+        plugin_context = context
+        self._scheduler = None
+
+    def _ensure_scheduler(self):
+        global _scheduler
+        if _scheduler is not None:
+            return
+        if self.context is None:
+            return
+        current = _ensure_bot()
+        _scheduler = ReminderScheduler(
+            current.plan_service, self.context, current.plan_settings
+        )
+        _scheduler.start()
+        self._scheduler = _scheduler
+
+    @filter.on_astrbot_loaded()
+    async def on_astrbot_loaded(self):
+        """AstrBot 加载完成后启动提醒调度器。"""
+        try:
+            self._ensure_scheduler()
+        except Exception as exc:
+            logger.error(f"start plan scheduler failed: {exc}")
 
     @filter.command("abot")
     async def abot(self, event: AstrMessageEvent):
-        """abot 命令: 对话/学习/记录/管理, 详见 'abot help'"""
+        """abot 命令: 对话/学习/记录/计划管理, 详见 'abot help'"""
         message_str = event.message_str.removeprefix("abot").strip()
-        message_ret = await asyncio.to_thread(process_event, message_str)
+        ctx = _event_ctx(event)
+        try:
+            self._ensure_scheduler()
+        except Exception as exc:
+            logger.warning(f"ensure plan scheduler failed: {exc}")
+        message_ret = await handle_message(message_str, ctx)
         if message_ret is None:
             return
         result = await self._build_result(event, message_ret)
@@ -171,9 +248,14 @@ class ABot(Star):
                 return
             if getattr(bot, "voice_scope_private", True) and not _is_private_chat(event):
                 return
+            try:
+                self._ensure_scheduler()
+            except Exception:
+                pass
             source = _extract_voice_source(event)
             if not source:
                 return  # 非语音消息, 交给命令处理器
+            ctx = _event_ctx(event)
             # AstrBot STT 已转写时直接用转写文本
             text = (event.message_str or "").strip()
             if text:
@@ -193,7 +275,7 @@ class ABot(Star):
                 yield result
                 return
             logger.info(f"voice recognized: {text}")
-            message_ret = await asyncio.to_thread(process_event, text)
+            message_ret = await handle_message(text, ctx)
             if message_ret is None:
                 return
             result = await self._build_result(event, message_ret)
@@ -221,11 +303,18 @@ class ABot(Star):
         return event.plain_result(message_ret)
 
     async def terminate(self):
-        """插件被卸载/停用时调用: 停止并保存。"""
-        global bot
+        """插件被卸载/停用时调用: 停止调度器并保存。"""
+        global bot, _scheduler
+        if _scheduler is not None:
+            try:
+                await _scheduler.stop()
+            except Exception as exc:
+                logger.warning(f"stop plan scheduler failed: {exc}")
+            _scheduler = None
         if bot is not None:
             bot.set_running(False)
             bot = None
+        self._scheduler = None
         logger.info("abot plugin stopped")
 
 

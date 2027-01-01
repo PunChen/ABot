@@ -1,0 +1,129 @@
+{
+  "plan_private_whitelist": {
+    "type": "list",
+    "description": "计划管理私聊白名单（QQ 号；默认主人 QQ 1782436063）",
+    "hint": "只有白名单内的用户可以在私聊中使用 abot plan / abot task 和自然语言计划功能",
+    "default": ["1782436063"]
+  },
+  "plan_group_whitelist": {
+    "type": "list",
+    "description": "计划管理群聊白名单（群号；默认空）",
+    "hint": "只有白名单内的群聊可以使用计划管理；未授权群聊静默忽略",
+    "default": []
+  },
+  "plan_reply_language": {
+    "type": "string",
+    "description": "计划管理默认回复语言",
+    "options": ["auto", "zh", "en"],
+    "default": "auto"
+  },
+  "plan_timezone": {
+    "type": "string",
+    "description": "计划管理时区（IANA 名称，如 Asia/Shanghai；留空使用系统本地时区）",
+    "default": "Asia/Shanghai"
+  },
+  "plan_page_size": {
+    "type": "int",
+    "description": "列表分页大小",
+    "default": 10
+  },
+  "plan_llm_enabled": {
+    "type": "bool",
+    "description": "启用 LLM 自然语言路由",
+    "hint": "需要 AstrBot 已配置并启用对话模型 Provider；关闭后仍可使用关键字命令",
+    "default": true
+  },
+  "plan_llm_provider_id": {
+    "type": "string",
+    "description": "自然语言路由使用的对话模型 Provider",
+    "hint": "留空则使用当前会话默认对话模型；建议选择指令遵循好、能稳定输出 JSON 的模型",
+    "_special": "select_provider",
+    "default": ""
+  },
+  "plan_llm_timeout_s": {
+    "type": "int",
+    "description": "单次 LLM 调用超时（秒）",
+    "default": 20
+  },
+  "plan_llm_max_retries": {
+    "type": "int",
+    "description": "LLM 返回无效结果时的重试次数",
+    "default": 1
+  },
+  "plan_llm_confidence_threshold": {
+    "type": "float",
+    "description": "路由置信度阈值（低于则要求澄清）",
+    "default": 0.6
+  },
+  "plan_llm_max_actions": {
+    "type": "int",
+    "description": "单条自然语言消息最多执行的命令数",
+    "default": 5
+  },
+  "plan_llm_context_items": {
+    "type": "int",
+    "description": "路由上下文中最多提供的计划/任务摘要条数",
+    "default": 20
+  },
+  "plan_nl_enabled": {
+    "type": "bool",
+    "description": "启用自然语言入口",
+    "default": true
+  },
+  "plan_nl_allow_commands": {
+    "type": "list",
+    "description": "允许经自然语言执行的命令清单（默认空=使用内置 allowlist）",
+    "hint": "默认不允许 plan.del / task.del / plan.import / plan.export；如需放开可在此添加",
+    "default": []
+  },
+  "plan_nl_fallback_to_keyword": {
+    "type": "bool",
+    "description": "LLM 路由失败时回退关键字/普通对话",
+    "default": true
+  },
+  "plan_reminder_scan_interval_s": {
+    "type": "int",
+    "description": "提醒扫描间隔（秒）",
+    "default": 30
+  },
+  "plan_reminder_missed_grace_s": {
+    "type": "int",
+    "description": "错过的提醒宽限时间（秒）",
+    "default": 86400
+  },
+  "plan_reminder_max_attempts": {
+    "type": "int",
+    "description": "提醒发送失败重试上限",
+    "default": 5
+  },
+  "plan_max_title_len": {
+    "type": "int",
+    "description": "计划/任务标题最大长度",
+    "default": 200
+  },
+  "plan_max_note_len": {
+    "type": "int",
+    "description": "计划/任务备注最大长度",
+    "default": 2000
+  },
+  "plan_max_tags": {
+    "type": "int",
+    "description": "计划标签数量上限",
+    "default": 10
+  },
+  "plan_max_tag_len": {
+    "type": "int",
+    "description": "单个标签长度上限",
+    "default": 32
+  },
+  "plan_max_reminders_per_item": {
+    "type": "int",
+    "description": "每个计划/任务的最大提醒数",
+    "default": 5
+  },
+  "plan_max_history": {
+    "type": "int",
+    "description": "每条计划/任务保留的历史记录条数",
+    "default": 50
+  }
+}

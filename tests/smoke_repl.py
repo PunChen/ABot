@@ -19,10 +19,12 @@ from fake_astrbot import install_fake_astrbot  # noqa: E402
 install_fake_astrbot()
 
 import ABot.db_utils.database as database  # noqa: E402
+import ABot.plan_utils.store as plan_store  # noqa: E402
 
 # 数据文件重定向到临时目录, 不污染仓库
 TMP = tempfile.mkdtemp(prefix="abot-smoke-")
 database.base_dir = TMP
+plan_store.DEFAULT_FILE = os.path.join(TMP, "plans.json")
 
 from ABot.main import process_event  # noqa: E402
 
@@ -61,6 +63,23 @@ def main():
     check("voice-scope-group", process_event("voice group"), "group")
     check("voice-scope-private", process_event("voice private"), "private")
     check("lang", process_event("lang chinese"), "chinese")
+    # 计划/任务子命令（中英关键字）
+    check(
+        "plan-add",
+        process_event("计划 添加 写周报 | 截止=2027-01-10 | 优先级=2 | 标签=work"),
+        "已添加计划",
+    )
+    check("plan-list", process_event("plan list"), "写周报")
+    check(
+        "task-add",
+        process_event("任务 添加 pl_000001 | 标题=第一周 | 截止=2027-01-05"),
+        "tk_000002",
+    )
+    check("task-done", process_event("任务 完成 tk_000002"), "已完成任务")
+    check("plan-show", process_event("计划 详情 pl_000001"), "进度：1/1")
+    check("plan-pause", process_event("计划 暂停 pl_000001"), "暂停")
+    check("plan-resume", process_event("计划 继续 pl_000001"), "进行中")
+    check("plan-del", process_event("计划 删除 pl_000001"), "已删除计划")
 
     print()
     if failures:

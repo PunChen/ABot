@@ -1,0 +1,832 @@
+# -*- coding: utf-8 -*-
+"""计划管理系统测试：解析 / 存储 / 权限 / 计划任务 / 提醒 / 导入导出 / NL 路由 / 调度器。"""
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from ABot.command_utils.Command import Command
+from ABot.plan_utils import commands as cmd_registry
+from ABot.plan_utils.constants import PlanSettings, SCHEMA_VERSION
+from ABot.plan_utils.errors import PlanError
+from ABot.plan_utils.parser import parse_command, parse_time
+from ABot.plan_utils.router import PlanRouter
+from ABot.plan_utils.scheduler import ReminderScheduler
+from ABot.plan_utils.service import PlanService
+from ABot.plan_utils.store import PlanStore
+
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+class FakeProvider:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def generate(self, system_prompt, prompt, umo=None):
+        self.calls.append({"system": system_prompt, "prompt": prompt, "umo": umo})
+        if not self.responses:
+            return None
+        return self.responses.pop(0)
+
+
+class SlowProvider:
+    async def generate(self, system_prompt, prompt, umo=None):
+        await asyncio.sleep(1)
+        return '{"actions": []}'
+
+
+class FakeContext:
+    def __init__(self, fail=False):
+        self.sent = []
+        self.fail = fail
+
+    async def send_message(self, session, chain):
+        if self.fail:
+            raise RuntimeError("send failed")
+        self.sent.append((session, chain))
+        return True
+
+
+class KeywordParseTest(unittest.TestCase):
+    def test_namespace_aliases(self):
+        self.assertEqual(Command.match("plan add x")[0], Command.PLAN)
+        self.assertEqual(Command.match("计划 添加 x")[0], Command.PLAN)
+        self.assertEqual(Command.match("task list")[0], Command.TASK)
+        self.assertEqual(Command.match("任务 列表")[0], Command.TASK)
+
+    def test_subcommand_aliases(self):
+        self.assertEqual(cmd_registry.resolve_subcommand("plan", "添加"), "add")
+        self.assertEqual(cmd_registry.resolve_subcommand("plan", "新建"), "add")
+        self.assertEqual(cmd_registry.resolve_subcommand("plan", "删除"), "del")
+        self.assertEqual(cmd_registry.resolve_subcommand("plan", "取消提醒"), "unremind")
+        self.assertEqual(cmd_registry.resolve_subcommand("task", "开始"), "start")
+        self.assertEqual(cmd_registry.resolve_subcommand("task", "解除阻塞"), "unblock")
+
+    def test_field_aliases(self):
+        self.assertEqual(cmd_registry.normalize_field_key("截止"), "due")
+        self.assertEqual(cmd_registry.normalize_field_key("优先级"), "priority")
+        self.assertEqual(cmd_registry.normalize_field_key("标签"), "tags")
+        self.assertEqual(cmd_registry.normalize_field_key("周期"), "repeat")
+
+    def test_parse_plan_add(self):
+        sub, args = parse_command(
+            "plan", "添加 每周写周报 | 截止=2027-01-10 | 优先级=2 | 标签=work,home"
+        )
+        self.assertEqual(sub, "add")
+        self.assertEqual(args["title"], "每周写周报")
+        self.assertEqual(args["due"], "2027-01-10")
+        self.assertEqual(args["priority"], 2)
+        self.assertEqual(args["tags"], ["work", "home"])
+
+    def test_parse_task_add(self):
+        sub, args = parse_command(
+            "task", "add pl_000001 | 标题=第一周 | due=2027-01-05 | note=初稿"
+        )
+        self.assertEqual(sub, "add")
+        self.assertEqual(args["plan_id"], "pl_000001")
+        self.assertEqual(args["title"], "第一周")
+        self.assertEqual(args["note"], "初稿")
+
+    def test_parse_list_views(self):
+        sub, args = parse_command("plan", "列表 逾期")
+        self.assertEqual((sub, args["view"]), ("list", "overdue"))
+        sub, args = parse_command("task", "列表 pl_000001")
+        self.assertEqual((sub, args["plan_id"]), ("list", "pl_000001"))
+        sub, args = parse_command("task", "列表 进行中")
+        self.assertEqual(args["view"], "in_progress")
+
+    def test_parse_remind_and_off(self):
+        sub, args = parse_command(
+            "plan", "提醒 tk_000002 2027-01-05 10:00 | 周期=每周 | until=2027-02-01"
+        )
+        self.assertEqual(sub, "remind")
+        self.assertEqual(args["id"], "tk_000002")
+        self.assertEqual(args["time"], "2027-01-05 10:00")
+        self.assertEqual(args["repeat"], "weekly")
+        self.assertEqual(args["until"], "2027-02-01")
+        sub, args = parse_command("plan", "提醒 off pl_000001")
+        self.assertEqual(sub, "unremind")
+        self.assertEqual(args["id"], "pl_000001")
+
+    def test_parse_edit_and_done_note(self):
+        sub, args = parse_command("plan", "编辑 pl_000001 | 备注=更新备注")
+        self.assertEqual((sub, args["note"]), ("edit", "更新备注"))
+        sub, args = parse_command("task", "完成 tk_000002 顺利")
+        self.assertEqual((sub, args["note"]), ("done", "顺利"))
+        sub, args = parse_command("task", "阻塞 tk_000002 等审批")
+        self.assertEqual((sub, args["reason"]), ("block", "等审批"))
+
+    def test_parse_invalid(self):
+        with self.assertRaises(PlanError):
+            parse_command("plan", "不存在的子命令")
+        with self.assertRaises(PlanError):
+            parse_command("plan", "add 标题 | 未知字段=1")
+        with self.assertRaises(PlanError):
+            parse_command("plan", "show")
+
+    def test_time_parsing(self):
+        now = datetime(2027, 1, 1, 12, 0, tzinfo=TZ)
+        self.assertEqual(parse_time("2027-01-10", TZ, now).strftime("%H:%M"), "23:59")
+        self.assertEqual(parse_time("今天", TZ, now).day, 1)
+        self.assertEqual(parse_time("明天", TZ, now).day, 2)
+        self.assertEqual(parse_time("+3d", TZ, now).day, 4)
+        self.assertEqual(parse_time("2027-01-05 10:30", TZ, now).hour, 10)
+        with self.assertRaises(PlanError):
+            parse_time("不是时间", TZ, now)
+        with self.assertRaises(PlanError):
+            parse_time("08:00", TZ, now, allow_time_only=True)
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="abot-plan-store-")
+        self.path = os.path.join(self.tmp, "plans.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_ids_and_persistence(self):
+        store = PlanStore(self.path)
+        pid = store.next_id("pl_")
+        self.assertEqual(pid, "pl_000001")
+        store.put_plan({"id": pid, "owner_id": "u1", "title": "t"})
+        store.save()
+        store2 = PlanStore(self.path)
+        self.assertEqual(store2.get_plan(pid)["title"], "t")
+        self.assertEqual(store2.next_id("tk_"), "tk_000002")
+
+    def test_corrupt_backup(self):
+        with open(self.path, "w", encoding="utf-8") as fp:
+            fp.write("{broken")
+        store = PlanStore(self.path)
+        self.assertEqual(store.all_plans(), {})
+        backups = [n for n in os.listdir(self.tmp) if ".corrupt." in n]
+        self.assertEqual(len(backups), 1)
+
+    def test_schema_too_new_read_only(self):
+        with open(self.path, "w", encoding="utf-8") as fp:
+            json.dump({"schema_version": SCHEMA_VERSION + 1, "plans": {}}, fp)
+        store = PlanStore(self.path)
+        store.load()
+        self.assertTrue(store.read_only)
+        with self.assertRaises(PlanError):
+            store.save()
+
+
+class BaseServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="abot-plan-svc-")
+        self.path = os.path.join(self.tmp, "plans.json")
+        self.now = datetime(2027, 1, 1, 12, 0, tzinfo=TZ)
+        self.settings = PlanSettings.from_config(
+            {
+                "plan_timezone": "Asia/Shanghai",
+                "plan_reply_language": "zh",
+                "plan_private_whitelist": ["1782436063"],
+                "plan_group_whitelist": ["999"],
+                "plan_llm_max_retries": 1,
+                "plan_llm_timeout_s": 2,
+                "plan_llm_confidence_threshold": 0.6,
+                "plan_max_reminders_per_item": 2,
+            }
+        )
+        self.store = PlanStore(self.path)
+        self.service = PlanService(
+            self.store, self.settings, now_fn=lambda: self.now
+        )
+        self.ctx = {
+            "owner_id": "1782436063",
+            "session": "aiocqhttp:FriendMessage:1782436063",
+            "is_private": True,
+            "group_id": "",
+            "enforce_whitelist": True,
+        }
+        self.other_ctx = dict(self.ctx, owner_id="2222")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def add_plan(self, text="add 每周写周报", ctx=None):
+        reply = self.service.handle("plan", text, ctx or self.ctx)
+        self.assertIsInstance(reply, str)
+        return reply
+
+
+class PermissionTest(BaseServiceTest):
+    def test_private_whitelist(self):
+        allowed = self.service.handle("plan", "add 周报", self.ctx)
+        self.assertIn("已添加计划", allowed)
+        denied = self.service.handle("plan", "add 周报", self.other_ctx)
+        self.assertIn("无权限", denied)
+        self.assertEqual(len(self.store.all_plans()), 1)
+
+    def test_group_whitelist(self):
+        group_ok = dict(self.ctx, is_private=False, group_id="999")
+        reply = self.service.handle("plan", "add 群计划", group_ok)
+        self.assertIn("已添加计划", reply)
+        group_bad = dict(self.ctx, is_private=False, group_id="111")
+        self.assertIsNone(self.service.handle("plan", "add 群计划", group_bad))
+
+    def test_group_owner_isolation(self):
+        group_ok = dict(self.ctx, is_private=False, group_id="999")
+        self.service.handle("plan", "add 我的计划", group_ok)
+        plan_id = list(self.store.all_plans().keys())[0]
+        other = dict(group_ok, owner_id="2222")
+        reply = self.service.handle("plan", f"show {plan_id}", other)
+        self.assertIn("未找到", reply)
+
+    def test_cli_without_enforcement(self):
+        ctx = dict(self.ctx, owner_id="local")
+        ctx.pop("enforce_whitelist")
+        reply = self.service.handle("plan", "add CLI", ctx)
+        self.assertIn("已添加计划", reply)
+
+
+class PlanCrudTest(BaseServiceTest):
+    def test_add_list_show(self):
+        reply = self.add_plan("add 每周写周报 | due=2027-01-10 | prio=1 | tag=work")
+        self.assertIn("pl_000001", reply)
+        self.assertIn("每周写周报", reply)
+        listing = self.service.handle("plan", "list", self.ctx)
+        self.assertIn("pl_000001", listing)
+        self.assertIn("#work", listing)
+        show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("每周写周报", show)
+        self.assertIn("进行中", show)
+        self.assertIn("截止 2027-01-10", show)
+
+    def test_chinese_and_english_keywords_same_result(self):
+        r1 = self.service.handle("plan", "添加 中文计划", self.ctx)
+        self.assertIn("已添加计划", r1)
+        self.service.handle("plan", "lang en", self.ctx)
+        r2 = self.service.handle("plan", "add English plan", self.ctx)
+        self.assertIn("Plan added", r2)
+        self.assertEqual(len(self.store.all_plans()), 2)
+
+    def test_edit_and_clear_due(self):
+        self.add_plan("add 计划 | due=2027-01-10 | prio=2 | tag=a")
+        reply = self.service.handle("plan", "edit pl_000001 | 截止= | 优先级=1 | 标题=新标题", self.ctx)
+        self.assertIn("已更新计划", reply)
+        plan = self.store.get_plan("pl_000001")
+        self.assertIsNone(plan["due_at"])
+        self.assertEqual(plan["priority"], 1)
+        self.assertEqual(plan["title"], "新标题")
+        empty = self.service.handle("plan", "edit pl_000001", self.ctx)
+        self.assertIn("没有要修改的字段", empty)
+
+    def test_plan_state_machine(self):
+        self.add_plan()
+        self.assertIn("暂停", self.service.handle("plan", "pause pl_000001", self.ctx))
+        self.assertEqual(self.store.get_plan("pl_000001")["status"], "paused")
+        self.assertIn("进行中", self.service.handle("plan", "resume pl_000001", self.ctx))
+        self.assertIn("已完成计划", self.service.handle("plan", "done pl_000001", self.ctx))
+        plan = self.store.get_plan("pl_000001")
+        self.assertEqual(plan["status"], "done")
+        self.assertIsNotNone(plan["completed_at"])
+        invalid = self.service.handle("plan", "pause pl_000001", self.ctx)
+        self.assertIn("操作无效", invalid)
+        self.assertIn("进行中", self.service.handle("plan", "reopen pl_000001", self.ctx))
+        self.assertIsNone(self.store.get_plan("pl_000001")["completed_at"])
+
+    def test_progress_and_task_lifecycle(self):
+        self.add_plan("add 周计划")
+        reply = self.service.handle("task", "add pl_000001 | 标题=第一周", self.ctx)
+        self.assertIn("tk_000002", reply)
+        self.service.handle("task", "add pl_000001 | 标题=第二周", self.ctx)
+        self.service.handle("task", "add pl_000001 | 标题=第三周", self.ctx)
+        self.service.handle("task", "done tk_000002 完成", self.ctx)
+        self.service.handle("task", "cancel tk_000004", self.ctx)
+        show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("进度：1/2", show)
+        self.assertEqual(self.store.get_task("tk_000002")["status"], "done")
+        self.assertIn("完成", self.store.get_task("tk_000002")["note"])
+
+    def test_task_transitions(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.assertIn("进行中", self.service.handle("task", "start tk_000002", self.ctx))
+        self.assertIn("阻塞", self.service.handle("task", "block tk_000002 等审批", self.ctx))
+        task = self.store.get_task("tk_000002")
+        self.assertEqual(task["blocked_reason"], "等审批")
+        self.assertIn("进行中", self.service.handle("task", "unblock tk_000002", self.ctx))
+        self.assertIsNone(self.store.get_task("tk_000002")["blocked_reason"])
+        self.assertIn("已完成任务", self.service.handle("task", "done tk_000002 顺利", self.ctx))
+        self.assertIn("顺利", self.store.get_task("tk_000002")["note"])
+
+    def test_task_requires_plan_and_plan_not_active(self):
+        reply = self.service.handle("task", "add pl_999999 | 标题=任务", self.ctx)
+        self.assertIn("未找到", reply)
+        self.add_plan()
+        self.service.handle("plan", "done pl_000001", self.ctx)
+        reply = self.service.handle("task", "add pl_000001 | 标题=任务", self.ctx)
+        self.assertIn("计划已结束", reply)
+
+    def test_owner_isolation(self):
+        self.add_plan("add 机密计划")
+        other = dict(self.ctx, owner_id="2222", enforce_whitelist=False)
+        self.assertIn("未找到", self.service.handle("plan", "show pl_000001", other))
+        self.assertIn("未找到", self.service.handle("plan", "done pl_000001", other))
+        self.assertIn("未找到", self.service.handle("task", "add pl_000001", other))
+
+    def test_delete_cascade(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle("plan", "remind pl_000001 2027-01-02 09:00", self.ctx)
+        reply = self.service.handle("plan", "del pl_000001", self.ctx)
+        self.assertIn("已删除计划", reply)
+        self.assertEqual(self.store.all_plans(), {})
+        self.assertEqual(self.store.all_tasks(), {})
+        self.assertEqual(self.store.all_reminders(), {})
+
+    def test_list_views_and_tag(self):
+        self.add_plan("add 今天计划 | due=2027-01-01")
+        self.add_plan("add 本周计划 | due=2027-01-05 | tag=work")
+        self.add_plan("add 已过期 | due=2026-12-30")
+        self.add_plan("add 已完成 | due=2027-01-03")
+        self.service.handle("plan", "done pl_000004", self.ctx)
+        self.assertIn("今天计划", self.service.handle("plan", "list today", self.ctx))
+        self.assertIn("本周计划", self.service.handle("plan", "list week", self.ctx))
+        self.assertIn("已过期", self.service.handle("plan", "list overdue", self.ctx))
+        self.assertIn("已完成", self.service.handle("plan", "list done", self.ctx))
+        self.assertIn("本周计划", self.service.handle("plan", "list all | 标签=work", self.ctx))
+        self.assertNotIn("今天计划", self.service.handle("plan", "list all | 标签=work", self.ctx))
+
+    def test_pagination(self):
+        settings = PlanSettings.from_config(
+            {
+                "plan_timezone": "Asia/Shanghai",
+                "plan_reply_language": "zh",
+                "plan_page_size": 2,
+            }
+        )
+        service = PlanService(PlanStore(self.path), settings, now_fn=lambda: self.now)
+        ctx = dict(self.ctx)
+        for i in range(3):
+            service.handle("plan", f"add 计划{i}", ctx)
+        page1 = service.handle("plan", "list all | page=1", ctx)
+        self.assertIn("第 1/2 页", page1)
+        page2 = service.handle("plan", "list all | page=2", ctx)
+        self.assertIn("第 2/2 页", page2)
+
+    def test_plan_lang_command(self):
+        reply = self.service.handle("plan", "lang en", self.ctx)
+        self.assertIn("English", reply)
+        reply = self.service.handle("plan", "lang 中文", self.ctx)
+        self.assertIn("中文", reply)
+        reply = self.service.handle("plan", "lang xx", self.ctx)
+        self.assertIn("语言无效", reply)
+
+
+class ReminderTest(BaseServiceTest):
+    def test_remind_and_unremind(self):
+        self.add_plan()
+        reply = self.service.handle("plan", "remind pl_000001 2027-01-02 09:00 | every=daily", self.ctx)
+        self.assertIn("已添加提醒", reply)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["repeat"], "daily")
+        self.assertEqual(rem["state"], "scheduled")
+        reply = self.service.handle("plan", "unremind pl_000001", self.ctx)
+        self.assertIn("已取消", reply)
+        self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "cancelled")
+
+    def test_remind_validation(self):
+        self.add_plan()
+        past = self.service.handle("plan", "remind pl_000001 2027-01-01 10:00", self.ctx)
+        self.assertIn("时间已过", past)
+        bad = self.service.handle("plan", "remind pl_000001 2027-01-02 10:00 | every=yearly", self.ctx)
+        self.assertIn("周期无效", bad)
+        until = self.service.handle("plan", "remind pl_000001 2027-01-05 10:00 | until=2027-01-02", self.ctx)
+        self.assertIn("until", until)
+        self.service.handle("plan", "remind pl_000001 2027-01-02 09:00", self.ctx)
+        self.service.handle("plan", "remind pl_000001 2027-01-03 09:00", self.ctx)
+        limit = self.service.handle("plan", "remind pl_000001 2027-01-04 09:00", self.ctx)
+        self.assertIn("最多 2 条提醒", limit)
+
+    def test_done_plan_cancels_reminders(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle("plan", "remind pl_000001 2027-01-02 09:00", self.ctx)
+        self.service.handle("plan", "remind tk_000002 2027-01-02 10:00", self.ctx)
+        self.service.handle("plan", "done pl_000001", self.ctx)
+        states = [r["state"] for r in self.store.all_reminders().values()]
+        self.assertTrue(all(s == "cancelled" for s in states))
+
+    def test_remind_target_ownership(self):
+        self.add_plan()
+        other = dict(self.ctx, owner_id="2222", enforce_whitelist=False)
+        reply = self.service.handle("plan", "remind pl_000001 2027-01-02 09:00", other)
+        self.assertIn("未找到", reply)
+
+    def test_remind_done_task_rejected(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle("task", "done tk_000002", self.ctx)
+        reply = self.service.handle("plan", "remind tk_000002 2027-01-02 09:00", self.ctx)
+        self.assertIn("目标已结束", reply)
+
+
+class ExportImportTest(BaseServiceTest):
+    def test_export_import_roundtrip(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle("plan", "remind pl_000001 2027-01-02 09:00", self.ctx)
+        exported = self.service.handle("plan", "export", self.ctx)
+        data = json.loads(exported)
+        self.assertEqual(len(data["plans"]), 1)
+        self.assertEqual(len(data["tasks"]), 1)
+        self.assertEqual(len(data["reminders"]), 1)
+        self.service.handle("plan", "del pl_000001", self.ctx)
+        imported = self.service.handle("plan", f"import {exported}", self.ctx)
+        self.assertIn("已导入", imported)
+        self.assertIn("pl_000001", self.store.all_plans())
+        self.assertEqual(self.store.get_task("tk_000002")["plan_id"], "pl_000001")
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["target_id"], "pl_000001"
+        )
+
+    def test_import_bad_json_and_schema(self):
+        reply = self.service.handle("plan", "import {bad", self.ctx)
+        self.assertIn("JSON 格式无效", reply)
+        reply = self.service.handle(
+            "plan", "import " + json.dumps({"schema_version": 999}), self.ctx
+        )
+        self.assertIn("版本不受支持", reply)
+
+
+class RouterTest(BaseServiceTest):
+    def make_router(self, responses):
+        provider = FakeProvider(responses)
+        router = PlanRouter(self.service, self.settings, provider)
+        return router, provider
+
+    def test_nl_plan_add_and_task_query(self):
+        provider_json = json.dumps(
+            {
+                "need_clarification": False,
+                "clarify_question": None,
+                "language": "zh",
+                "confidence": 0.95,
+                "actions": [
+                    {
+                        "command": "plan.add",
+                        "args": {"title": "每周写周报", "due": "2027-01-10", "priority": 2},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, provider = self.make_router([provider_json])
+        reply = asyncio.run(
+            router.handle_natural_language("帮我建一个每周写周报的计划", self.ctx)
+        )
+        self.assertIn("已添加计划", reply)
+        self.assertTrue(self.store.all_plans())
+        self.assertEqual(len(provider.calls), 1)
+        self.assertIn("User context", provider.calls[0]["prompt"])
+
+    def test_nl_task_list_overdue(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=逾期任务 | due=2026-12-30", self.ctx)
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "task.list", "args": {"view": "overdue"}}],
+            }
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(router.handle_natural_language("我有哪些逾期的任务", self.ctx))
+        self.assertIn("tk_000002", reply)
+        self.assertIn("逾期任务", reply)
+
+    def test_nl_clarification_no_mutation(self):
+        response = json.dumps(
+            {
+                "need_clarification": True,
+                "clarify_question": "是哪个计划？",
+                "confidence": 0.9,
+                "actions": [],
+            },
+            ensure_ascii=False,
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(router.handle_natural_language("删除那个计划", self.ctx))
+        self.assertEqual(reply, "是哪个计划？")
+        self.assertEqual(self.store.all_plans(), {})
+
+    def test_nl_low_confidence(self):
+        response = json.dumps(
+            {
+                "need_clarification": False,
+                "clarify_question": None,
+                "confidence": 0.2,
+                "actions": [{"command": "plan.add", "args": {"title": "x"}}],
+            },
+            ensure_ascii=False,
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(router.handle_natural_language("随便说点什么", self.ctx))
+        self.assertIn("具体", reply)
+        self.assertEqual(self.store.all_plans(), {})
+
+    def test_nl_invalid_json_retry_success(self):
+        valid = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "plan.add", "args": {"title": "重试成功"}}],
+            }
+        )
+        router, provider = self.make_router(["not json", valid])
+        reply = asyncio.run(router.handle_natural_language("建个计划", self.ctx))
+        self.assertIn("已添加计划", reply)
+        self.assertEqual(len(provider.calls), 2)
+
+    def test_nl_invalid_json_fallback(self):
+        router, provider = self.make_router(["not json", "still not json"])
+        reply = asyncio.run(router.handle_natural_language("建个计划", self.ctx))
+        self.assertIsNone(reply)
+        self.assertEqual(len(provider.calls), 2)
+        self.assertEqual(self.store.all_plans(), {})
+
+    def test_nl_destructive_rejected(self):
+        response = json.dumps(
+            {
+                "confidence": 0.95,
+                "actions": [{"command": "plan.del", "args": {"id": "pl_000001"}}],
+            }
+        )
+        self.add_plan()
+        router, provider = self.make_router([response, response])
+        reply = asyncio.run(router.handle_natural_language("删除所有计划", self.ctx))
+        self.assertIsNone(reply)
+        self.assertTrue(self.store.get_plan("pl_000001"))
+
+    def test_nl_unauthorized_no_provider_call(self):
+        self.settings.private_whitelist = ["1782436063"]
+        router, provider = self.make_router(['{"actions": []}'])
+        reply = asyncio.run(router.handle_natural_language("建个计划", self.other_ctx))
+        self.assertIsNone(reply)
+        self.assertEqual(provider.calls, [])
+
+    def test_nl_context_only_owner_data(self):
+        self.add_plan("add 机密项目")
+        settings = PlanSettings.from_config(
+            {
+                "plan_timezone": "Asia/Shanghai",
+                "plan_reply_language": "zh",
+                "plan_private_whitelist": ["1782436063", "2222"],
+            }
+        )
+        service = PlanService(PlanStore(self.path), settings, now_fn=lambda: self.now)
+        provider = FakeProvider(['{"confidence": 0.9, "actions": []}'])
+        router = PlanRouter(service, settings, provider)
+        other = dict(self.ctx, owner_id="2222")
+        reply = asyncio.run(router.handle_natural_language("有什么计划", other))
+        self.assertIsNone(reply)
+        self.assertEqual(len(provider.calls), 1)
+        self.assertNotIn("机密项目", provider.calls[0]["prompt"])
+
+    def test_nl_multi_action(self):
+        self.add_plan()
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {"command": "plan.pause", "args": {"id": "pl_000001"}},
+                    {"command": "task.add", "args": {"plan_id": "pl_000001", "title": "任务"}},
+                ],
+            }
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(router.handle_natural_language("暂停计划并加个任务", self.ctx))
+        self.assertIn("暂停", reply)
+        self.assertEqual(self.store.get_plan("pl_000001")["status"], "paused")
+        self.assertEqual(len(self.store.all_tasks()), 1)
+
+    def test_nl_provider_timeout_fallback(self):
+        provider = SlowProvider()
+        settings = PlanSettings.from_config(
+            {"plan_timezone": "Asia/Shanghai", "plan_llm_timeout_s": 0.05, "plan_llm_max_retries": 0}
+        )
+        router = PlanRouter(self.service, settings, provider)
+        reply = asyncio.run(router.handle_natural_language("建个计划", self.ctx))
+        self.assertIsNone(reply)
+
+
+class SchedulerTest(BaseServiceTest):
+    def setUp(self):
+        super().setUp()
+        self.settings.reminder_missed_grace_s = 3600
+        self.settings.reminder_max_attempts = 2
+
+    def _make_reminder(self, repeat="none"):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务 | due=2027-01-03", self.ctx)
+        reply = self.service.handle(
+            "task", f"remind tk_000002 2027-01-02 09:00 | every={repeat}", self.ctx
+        )
+        self.assertIn("已添加提醒", reply)
+        return list(self.store.all_reminders().values())[0]
+
+    def test_scan_fires_once_and_marks_fired(self):
+        self._make_reminder()
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        due = datetime(2027, 1, 2, 9, 0, tzinfo=TZ)
+        count = asyncio.run(scheduler.scan_once(due))
+        self.assertEqual(count, 1)
+        self.assertEqual(len(ctx.sent), 1)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "fired")
+        self.assertEqual(ctx.sent[0][0], self.ctx["session"])
+        self.assertIn("任务提醒", ctx.sent[0][1][0].text)
+        asyncio.run(scheduler.scan_once(due))
+        self.assertEqual(len(ctx.sent), 1)
+
+    def test_repeat_advances_next_occurrence(self):
+        self._make_reminder("daily")
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        due = datetime(2027, 1, 2, 9, 0, tzinfo=TZ)
+        asyncio.run(scheduler.scan_once(due))
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["fire_at"], "2027-01-03T09:00:00+08:00")
+
+    def test_target_done_cancels_without_send(self):
+        self._make_reminder()
+        self.service.handle("task", "done tk_000002", self.ctx)
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        asyncio.run(scheduler.scan_once(datetime(2027, 1, 2, 9, 0, tzinfo=TZ)))
+        self.assertEqual(ctx.sent, [])
+        self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "cancelled")
+
+    def test_missed_grace(self):
+        self._make_reminder()
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        late = datetime(2027, 1, 2, 12, 0, tzinfo=TZ)  # 3h > grace 1h
+        asyncio.run(scheduler.scan_once(late))
+        self.assertEqual(ctx.sent, [])
+        self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "missed")
+
+    def test_send_failure_retry_limit(self):
+        self._make_reminder()
+        ctx = FakeContext(fail=True)
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        due = datetime(2027, 1, 2, 9, 0, tzinfo=TZ)
+        asyncio.run(scheduler.scan_once(due))
+        self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "scheduled")
+        asyncio.run(scheduler.scan_once(due))
+        self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "missed")
+
+    def test_monthly_clamp(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务 | due=2027-03-01", self.ctx)
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-31 09:00 | every=monthly", self.ctx
+        )
+        rem = list(self.store.all_reminders().values())[0]
+        scheduler = ReminderScheduler(self.service, FakeContext(), self.settings)
+        nxt = scheduler._next_occurrence(rem, datetime(2027, 1, 31, 9, 0, tzinfo=TZ))
+        self.assertEqual(nxt[0], "2027-02-28T09:00:00+08:00")
+
+
+class ProviderAdapterTest(unittest.TestCase):
+    def test_llm_generate_current_provider(self):
+        from ABot.plan_utils.provider import AstrBotProvider
+
+        class Ctx:
+            def __init__(self):
+                self.calls = []
+
+            async def get_current_chat_provider_id(self, umo):
+                self.calls.append(("id", umo))
+                return "p1"
+
+            async def llm_generate(self, chat_provider_id, prompt, system_prompt=None):
+                self.calls.append(("gen", chat_provider_id, prompt, system_prompt))
+
+                class Resp:
+                    completion_text = '{"actions": []}'
+
+                return Resp()
+
+        ctx = Ctx()
+        settings = PlanSettings.from_config({"plan_timezone": "Asia/Shanghai"})
+        provider = AstrBotProvider(ctx, settings)
+        out = asyncio.run(provider.generate(system_prompt="sys", prompt="hi", umo="s1"))
+        self.assertEqual(out, '{"actions": []}')
+        self.assertEqual(ctx.calls[0], ("id", "s1"))
+        self.assertEqual(ctx.calls[1][1], "p1")
+
+    def test_configured_provider_id_skips_session_lookup(self):
+        from ABot.plan_utils.provider import AstrBotProvider
+
+        class Ctx:
+            def __init__(self):
+                self.gen_args = None
+
+            async def get_current_chat_provider_id(self, umo):
+                raise AssertionError("should not be called")
+
+            async def llm_generate(self, chat_provider_id, prompt, system_prompt=None):
+                self.gen_args = (chat_provider_id, prompt, system_prompt)
+
+                class Resp:
+                    completion_text = "ok"
+
+                return Resp()
+
+        ctx = Ctx()
+        settings = PlanSettings.from_config({"plan_llm_provider_id": "pid-1"})
+        out = asyncio.run(
+            AstrBotProvider(ctx, settings).generate(system_prompt="s", prompt="p", umo=None)
+        )
+        self.assertEqual(out, "ok")
+        self.assertEqual(ctx.gen_args[0], "pid-1")
+
+
+class MainIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        import ABot.db_utils.database as database
+        import ABot.main as main
+        import ABot.plan_utils.store as plan_store
+
+        self.main = main
+        self.database = database
+        self.plan_store = plan_store
+        self.tmp = tempfile.mkdtemp(prefix="abot-plan-main-")
+        self._old_db_base = database.base_dir
+        self._old_plan_file = plan_store.DEFAULT_FILE
+        self._old_bot = main.bot
+        self._old_cfg = main.plugin_config
+        self._old_ctx = main.plugin_context
+        main.bot = None
+        main.plugin_config = None
+        main.plugin_context = None
+        database.base_dir = self.tmp
+        plan_store.DEFAULT_FILE = os.path.join(self.tmp, "plans.json")
+
+    def tearDown(self):
+        self.main.bot = self._old_bot
+        self.main.plugin_config = self._old_cfg
+        self.main.plugin_context = self._old_ctx
+        self.database.base_dir = self._old_db_base
+        self.plan_store.DEFAULT_FILE = self._old_plan_file
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_keyword_subcommand_via_process_event(self):
+        reply = self.main.process_event("计划 添加 周报 | 截止=2027-01-10")
+        self.assertIn("已添加计划", reply)
+        listing = self.main.process_event("plan list")
+        self.assertIn("pl_000001", listing)
+        self.assertIn("周报", listing)
+
+    def test_help_mentions_plan_and_task(self):
+        reply = self.main.process_event("help")
+        self.assertIn("abot plan", reply)
+        self.assertIn("abot task", reply)
+
+    def test_natural_language_falls_back_without_provider(self):
+        reply = asyncio.run(self.main.handle_message("hello"))
+        self.assertIn("sorry", reply)
+
+    def test_plugin_config_injection(self):
+        self.main.ABot(None, {"plan_private_whitelist": ["u1"], "plan_group_whitelist": ["g1"]})
+        current = self.main._ensure_bot()
+        self.assertEqual(current.plan_settings.private_whitelist, ["u1"])
+        self.assertEqual(current.plan_settings.group_whitelist, ["g1"])
+
+    def test_whitelist_enforced_via_process_event(self):
+        ctx = {"owner_id": "u-other", "is_private": True, "enforce_whitelist": True}
+        reply = self.main.process_event("plan add 未授权计划", ctx)
+        self.assertIn("无权限", reply)
+        self.assertIsNone(
+            self.main.process_event(
+                "plan add 未授权计划",
+                {"owner_id": "u-other", "is_private": False, "group_id": "111", "enforce_whitelist": True},
+            )
+        )
+
+    def test_plan_keyword_uses_owner_context(self):
+        reply = self.main.process_event(
+            "plan add 主人计划",
+            {
+                "owner_id": "1782436063",
+                "session": "s1",
+                "is_private": True,
+                "enforce_whitelist": True,
+            },
+        )
+        self.assertIn("已添加计划", reply)
+        self.assertIn("pl_000001", self.main.bot.plan_service.store.all_plans())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

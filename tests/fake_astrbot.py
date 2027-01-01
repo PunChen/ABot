@@ -58,9 +58,32 @@ def install_fake_astrbot():
 
             return deco
 
+        def on_astrbot_loaded(self):
+            def deco(fn):
+                return fn
+
+            return deco
+
+        def on_llm_request(self):
+            def deco(fn):
+                return fn
+
+            return deco
+
+        def on_decorating_result(self):
+            def deco(fn):
+                return fn
+
+            return deco
+
     astrbot = types.ModuleType("astrbot")
     api = types.ModuleType("astrbot.api")
     api.logger = _Logger()
+
+    class AstrBotConfig(dict):
+        pass
+
+    api.AstrBotConfig = AstrBotConfig
 
     event_mod = types.ModuleType("astrbot.api.event")
 
