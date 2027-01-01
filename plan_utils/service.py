@@ -1425,6 +1425,17 @@ class PlanService:
             visited.add(pid)
             prefix = "  " * depth + ("↳ " if depth else "")
             lines.append(prefix + self._plan_line(plan, lang, now))
+            tasks = sorted(
+                [
+                    t for t in self._tasks_of_plan(pid)
+                    if str(t.get("owner_id")) == owner
+                ],
+                key=self._plan_sort_key,
+            )
+            for task in tasks:
+                lines.append(
+                    "  " * (depth + 1) + "• " + self._task_line(task, lang, now)
+                )
             for child in sorted(
                 by_parent.get(pid, []), key=self._plan_sort_key
             ):
