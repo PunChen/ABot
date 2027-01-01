@@ -12,7 +12,8 @@ from astrbot.api import logger
 
 # 可重入锁: find/update 等操作内部可能再次进入 save()/load()
 db_lock = threading.RLock()
-base_dir = os.path.dirname(os.path.abspath(__file__))
+LEGACY_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+base_dir = LEGACY_BASE_DIR
 data_file_name = "data.json"
 record_file_name = "record.json"
 

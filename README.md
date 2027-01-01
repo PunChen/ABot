@@ -130,7 +130,8 @@ abot plan remind | time=23:21 | title=打字 | notify=2222,group:999
 
 ### 数据文件
 
-- `plan_utils/data/plans.json`（用户数据，已加入 `.gitignore`）
+- 运行时数据统一存于 AstrBot 持久化目录：`<AstrBot>/data/plugin_data/ABot/plans.json`；
+- 插件升级/重新安装时该目录默认保留；旧版插件目录下的 `plan_utils/data/plans.json` 首次启动会自动迁移过来。
 
 ## 可选依赖
 
@@ -155,9 +156,20 @@ python tests/run_tests.py
 
 ## 数据文件
 
-- `db_utils/data.json`：知识词条（`问题: 回答`，回答可为字符串或多答案数组）
-- `db_utils/record.json`：语录记录
-- `plan_utils/data/plans.json`：计划/任务/提醒/语言偏好（用户数据，已忽略提交）
+运行时用户数据统一存放在 AstrBot 的插件持久化目录（**不在插件代码目录内**，重新安装/升级插件默认保留）：
+
+```
+<AstrBot 根目录>/data/plugin_data/ABot/
+  plans.json     # 计划/任务/提醒/语言偏好
+  data.json      # 知识词条（问题: 回答；回答可为字符串或多答案数组）
+  record.json    # 语录记录
+```
+
+- 首次运行新版本时会自动把旧版插件目录中的对应文件复制到上述目录（`plan_utils/data/plans.json`、`db_utils/data.json`、`db_utils/record.json`）；目标已存在时不覆盖；
+- **卸载插件时不要勾选“删除插件数据”**，否则 `data/plugin_data/ABot/` 会被 AstrBot 一并删除；
+- AstrBot 的备份功能会包含 `data/plugin_data`；也可用 `abot plan export` 导出计划数据；
+- 可用环境变量 `ABOT_DATA_DIR` 指定其他持久化目录（高级用法）；
+- 本地 CLI/测试环境无法解析 AstrBot 数据目录时，仍回退到插件内的旧路径。
 
 ---
 

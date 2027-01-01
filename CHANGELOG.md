@@ -4,6 +4,23 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.5.0] - 2027-01-02
+
+### Added
+- 用户数据迁移到 AstrBot 插件持久化目录 `<AstrBot>/data/plugin_data/ABot/`：
+  - `plans.json`（计划/任务/提醒/语言偏好）
+  - `data.json`（知识词条）
+  - `record.json`（语录记录）
+- 首次启动自动从旧插件目录迁移上述文件（目标已存在时不覆盖）；支持环境变量 `ABOT_DATA_DIR` 覆盖数据目录。
+- 插件重新安装/升级时数据保留在 `data/plugin_data`，不再随插件代码目录删除（卸载时若勾选“删除插件数据”除外）。
+
+### Changed
+- `PlanStore` 默认数据路径与知识库 `database.base_dir` 由 `file_utils/data_paths.py` 统一解析；CLI/测试无法解析 AstrBot 数据目录时回退旧路径。
+- README、设计文档同步数据目录说明与备份/卸载注意事项。
+
+### Tests
+- 新增数据目录迁移、旧数据不覆盖、环境变量覆盖、StarTools 路径解析、CLI 回退等用例；共 142 个单测通过；冒烟通过。
+
 ## [v1.4.3] - 2027-01-02
 
 ### Changed

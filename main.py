@@ -10,6 +10,7 @@ import asyncio
 import astrbot.api.message_components as Comp
 from .bot_utils.bot import Bot
 from .command_utils.Command import Command
+from .file_utils.data_paths import configure_data_paths
 from .lang_utils import language
 from .plan_utils.constants import PlanSettings
 from .plan_utils.scheduler import ReminderScheduler
@@ -53,6 +54,7 @@ learn mode: 'abot <question> => <answer>' or 'abot <url>'"""
 def _ensure_bot():
     global bot
     if bot is None:
+        configure_data_paths()
         settings = PlanSettings.from_config(plugin_config)
         bot = Bot(settings=settings, context=plugin_context)
         bot.set_running(True)
@@ -253,6 +255,7 @@ def _event_ctx(event):
 
 class ABot(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
+        configure_data_paths()
         super().__init__(context)
         global plugin_config, plugin_context
         plugin_config = config

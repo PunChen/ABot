@@ -48,7 +48,7 @@ flowchart LR
     SVC --> T["任务管理（每次执行）<br/>增删改查 · 开始/阻塞/完成/取消"]
     SVC --> R["提醒管理<br/>一次性 / 周期 · 关闭 · 主动推送"]
     SVC --> X["辅助功能<br/>导入 / 导出 / 复盘 / 帮助 / 语言"]
-    P --> S["存储层<br/>plan_utils/data/plans.json<br/>原子写 · RLock · schema_version"]
+    P --> S["存储层<br/>data/plugin_data/ABot/plans.json<br/>原子写 · RLock · schema_version"]
     T --> S
     R --> S
     X --> S
@@ -134,7 +134,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 
 ### 5.1 存储文件
 
-`plan_utils/data/plans.json`（用户数据，加入 `.gitignore`；仓库可附带 `plans.example.json` 格式样例）：
+运行时位于 AstrBot 插件持久化目录 `<AstrBot>/data/plugin_data/ABot/plans.json`（重新安装/升级插件默认保留）；旧版路径 `plan_utils/data/plans.json` 仅作为首次启动迁移来源。首次启动时自动复制旧文件（目标存在不覆盖）；知识库数据文件也迁移到同一目录（`data.json`、`record.json`）。
 
 ```json
 {
@@ -318,14 +318,17 @@ plan_utils/
   constants.py    # 默认配置常量（白名单、时区、分页、上限、语言、LLM 默认值等）
   commands.py     # 命令注册表（名称/中文别名/参数 schema/风险级别/NL 是否允许）——唯一事实来源
   parser.py       # 关键字解析（中英别名）、字段/时间解析、回复格式化
-  store.py        # PlanStore：JSON 读写、原子落盘、ID、锁、导入导出
-  service.py      # PlanService：白名单、业务规则、状态机、列表/逾期/进度、执行 action
+  store.py        # PlanStore：JSON 读写、原子落盘、ID、锁、导入导出  service.py      # PlanService：白名单、业务规则、状态机、列表/逾期/进度、执行 action
   router.py       # PlanRouter：自然语言 → LLM 意图/参数 → 标准命令（本期）
   provider.py     # Provider 适配（AstrBot Context 调用；版本兼容封装）
   scheduler.py    # ReminderScheduler：扫描到期提醒并主动推送
-  data/
-    plans.json    # 运行时生成（.gitignore）
 ```
+
+运行时数据不在插件代码目录内，由仓库根目录 `file_utils/data_paths.py` 解析并迁移：
+
+- AstrBot 运行时：`<AstrBot>/data/plugin_data/ABot/{plans.json,data.json,record.json}`（重装/升级插件默认保留）；
+- 首次启动自动从旧插件目录复制迁移（`plan_utils/data/plans.json`、`db_utils/data.json`、`db_utils/record.json`），目标存在不覆盖；
+- 可用环境变量 `ABOT_DATA_DIR` 覆盖；无法解析 AstrBot 数据目录（CLI/测试）时回退旧路径。
 
 沿用现有仓库风格（命名空间包，无需 `__init__.py`）。若 Phase 0 先产出共享的 `mind_utils/provider.py`，`plan_utils/provider.py` 可改为薄适配/直接复用。
 
@@ -333,7 +336,7 @@ plan_utils/
 
 ```python
 class PlanStore:
-    def __init__(self, file_path: str | None = None): ...   # 默认 plan_utils/data/plans.json
+    def __init__(self, file_path: str | None = None): ...   # 默认持久化目录 plans.json（见 data_paths）
     def load(self) -> None: ...                             # 首次访问加载；损坏时备份并重建
     def save(self) -> bool: ...                             # FileUtils.write_json 原子写；RLock 保护
     def next_id(self, prefix: str) -> str: ...              # pl_/tk_/rm_ + 6 位递增
@@ -1122,7 +1125,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；
 - [ ] 私聊白名单默认仅主人 `1782436063`；其他私聊用户被拒绝；
 - [ ] 群聊白名单可配置：命中允许、未命中静默；群内按 owner 隔离；
-- [ ] 数据重启后不丢，`plans.json` 原子写无损坏；
+- [ ] 数据重启后不丢，`plans.json` 原子写无损坏；AstrBot 运行时数据位于 `data/plugin_data/ABot/`，重装/升级插件不丢；旧路径数据首次启动自动迁移；
 - [ ] 单测 + 冒烟通过，readme/help 同步。
 
 **P1**

@@ -15,7 +15,8 @@ from .constants import SCHEMA_VERSION
 from .errors import PlanError
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_FILE = os.path.join(BASE_DIR, "data", "plans.json")
+LEGACY_DEFAULT_FILE = os.path.join(BASE_DIR, "data", "plans.json")
+DEFAULT_FILE = LEGACY_DEFAULT_FILE
 
 
 class PlanStore:
