@@ -31,9 +31,18 @@ from ABot.main import process_event  # noqa: E402
 failures = []
 
 
+def _console_safe(text):
+    """避免 Windows GBK 控制台无法打印 ⏰ 等字符导致冒烟脚本崩溃。"""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        return text.encode(encoding, "replace").decode(encoding)
+    except Exception:
+        return text.encode("ascii", "replace").decode("ascii")
+
+
 def check(label, ret, expect):
     ok = expect in (ret or "")
-    print(f"[{'OK' if ok else 'FAIL'}] {label}: {ret!r}")
+    print(f"[{'OK' if ok else 'FAIL'}] {label}: {_console_safe(ret or '')!r}")
     if not ok:
         failures.append(label)
 

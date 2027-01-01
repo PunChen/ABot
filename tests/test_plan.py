@@ -621,6 +621,138 @@ class ReminderTest(BaseServiceTest):
         self.assertIn("目标已结束", reply)
 
 
+class AutoReminderTest(BaseServiceTest):
+    def test_plan_due_creates_auto_reminder(self):
+        reply = self.service.handle("plan", "add 周报 | due=2027-01-10", self.ctx)
+        self.assertIn("已添加计划", reply)
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 1)
+        rem = rems[0]
+        self.assertTrue(rem["auto"])
+        self.assertEqual(rem["target_kind"], "plan")
+        self.assertEqual(rem["target_id"], "pl_000001")
+        self.assertEqual(rem["fire_at"], "2027-01-10T23:59:00+08:00")
+        self.assertEqual(rem["repeat"], "none")
+        self.assertEqual(rem["recipients"], ["1782436063"])
+        self.assertEqual(rem["recipient_sessions"], [self.ctx["session"]])
+        listing = self.service.handle("plan", "list", self.ctx)
+        self.assertIn("⏰ 1", listing)
+        show = self.service.handle("plan", "show pl_000001", self.ctx)
+        self.assertIn("待触发提醒：1", show)
+        self.assertIn("⏰", show)
+
+    def test_task_due_creates_auto_reminder(self):
+        self.add_plan()
+        self.service.handle(
+            "task", "add pl_000001 | 标题=任务一 | due=2027-01-05", self.ctx
+        )
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 1)
+        rem = rems[0]
+        self.assertTrue(rem["auto"])
+        self.assertEqual(rem["target_kind"], "task")
+        self.assertEqual(rem["target_id"], "tk_000002")
+        self.assertEqual(rem["fire_at"], "2027-01-05T23:59:00+08:00")
+        task_list = self.service.handle("task", "list", self.ctx)
+        self.assertIn("⏰ 1", task_list)
+        show = self.service.handle("task", "show tk_000002", self.ctx)
+        self.assertIn("⏰", show)
+
+    def test_plan_due_edit_syncs_and_clears(self):
+        self.add_plan("add 计划 | due=2027-01-10")
+        rem = list(self.store.all_reminders().values())[0]
+        rem_id = rem["id"]
+        self.service.handle("plan", "edit pl_000001 | 截止=2027-01-12", self.ctx)
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 1)
+        self.assertEqual(rems[0]["id"], rem_id)
+        self.assertEqual(rems[0]["fire_at"], "2027-01-12T23:59:00+08:00")
+        self.assertEqual(rems[0]["state"], "scheduled")
+        self.service.handle("plan", "edit pl_000001 | 截止=", self.ctx)
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "cancelled"
+        )
+        self.service.handle("plan", "edit pl_000001 | 截止=2027-01-15", self.ctx)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["fire_at"], "2027-01-15T23:59:00+08:00")
+
+    def test_task_due_edit_syncs_and_reopen_restores_auto(self):
+        self.add_plan()
+        self.service.handle(
+            "task", "add pl_000001 | 标题=任务一 | due=2027-01-05", self.ctx
+        )
+        self.service.handle("task", "edit tk_000002 | 截止=2027-01-06", self.ctx)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["fire_at"], "2027-01-06T23:59:00+08:00")
+        self.service.handle("task", "done tk_000002", self.ctx)
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "cancelled"
+        )
+        self.service.handle("task", "reopen tk_000002", self.ctx)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["fire_at"], "2027-01-06T23:59:00+08:00")
+
+    def test_plan_done_cancels_and_reopen_restores_auto_reminder(self):
+        self.add_plan("add 计划 | due=2027-01-10")
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "scheduled"
+        )
+        self.service.handle("plan", "done pl_000001", self.ctx)
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "cancelled"
+        )
+        self.service.handle("plan", "reopen pl_000001", self.ctx)
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["fire_at"], "2027-01-10T23:59:00+08:00")
+
+    def test_no_due_no_auto_reminder(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.assertEqual(self.store.all_reminders(), {})
+
+    def test_auto_reminder_skipped_when_limit_reached(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-02 09:00", self.ctx
+        )
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-03 09:00", self.ctx
+        )
+        self.service.handle("task", "edit tk_000002 | 截止=2027-01-06", self.ctx)
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 2)
+        self.assertFalse(any(r.get("auto") for r in rems))
+
+    def test_auto_reminder_skipped_if_same_time_manual_exists(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-05 23:59", self.ctx
+        )
+        self.service.handle("task", "edit tk_000002 | 截止=2027-01-05", self.ctx)
+        rems = list(self.store.all_reminders().values())
+        self.assertEqual(len(rems), 1)
+        self.assertFalse(rems[0].get("auto"))
+
+    def test_auto_plan_reminder_scheduler_sends(self):
+        self.add_plan("add 到期计划 | due=2027-01-02 09:00")
+        ctx = FakeContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        count = asyncio.run(
+            scheduler.scan_once(datetime(2027, 1, 2, 9, 0, tzinfo=TZ))
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(len(ctx.sent), 1)
+        self.assertIn("计划提醒", ctx.sent[0][1][0].text)
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "fired"
+        )
+
+
 class ExportImportTest(BaseServiceTest):
     def test_export_import_roundtrip(self):
         self.add_plan()
@@ -677,6 +809,9 @@ class RouterTest(BaseServiceTest):
         )
         self.assertIn("已添加计划", reply)
         self.assertTrue(self.store.all_plans())
+        self.assertTrue(
+            any(r.get("auto") for r in self.store.all_reminders().values())
+        )
         self.assertEqual(len(provider.calls), 1)
         self.assertIn("User context", provider.calls[0]["prompt"])
 
@@ -914,7 +1049,7 @@ class SchedulerTest(BaseServiceTest):
 
     def _make_reminder(self, repeat="none"):
         self.add_plan()
-        self.service.handle("task", "add pl_000001 | 标题=任务 | due=2027-01-03", self.ctx)
+        self.service.handle("task", "add pl_000001 | 标题=任务", self.ctx)
         reply = self.service.handle(
             "task", f"remind tk_000002 2027-01-02 09:00 | every={repeat}", self.ctx
         )
@@ -977,7 +1112,7 @@ class SchedulerTest(BaseServiceTest):
     def test_sends_to_custom_recipients(self):
         self.add_plan()
         self.service.handle(
-            "task", "add pl_000001 | 标题=吃药 | due=2027-01-03", self.ctx
+            "task", "add pl_000001 | 标题=吃药", self.ctx
         )
         self.service.handle(
             "task", "remind tk_000002 2027-01-02 09:00 | notify=2222", self.ctx
@@ -991,7 +1126,7 @@ class SchedulerTest(BaseServiceTest):
 
     def test_monthly_clamp(self):
         self.add_plan()
-        self.service.handle("task", "add pl_000001 | 标题=任务 | due=2027-03-01", self.ctx)
+        self.service.handle("task", "add pl_000001 | 标题=任务", self.ctx)
         self.service.handle(
             "task", "remind tk_000002 2027-01-31 09:00 | every=monthly", self.ctx
         )

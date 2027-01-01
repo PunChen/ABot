@@ -378,6 +378,11 @@ class PlanService:
         days = self._overdue_days(plan, OPEN_PLAN_STATUSES, now)
         if days:
             parts.append((f"逾期 {days} 天" if zh else f"overdue {days} day(s)"))
+        reminder_count = self._scheduled_reminder_count(
+            [plan.get("id")] + [t.get("id") for t in self._tasks_of_plan(plan.get("id"))]
+        )
+        if reminder_count:
+            parts.append(f"⏰ {reminder_count}")
         return " ".join(parts)
 
     def _task_line(self, task, lang, now):
@@ -397,6 +402,9 @@ class PlanService:
         days = self._overdue_days(task, OPEN_TASK_STATUSES, now)
         if days:
             parts.append((f"逾期 {days} 天" if zh else f"overdue {days} day(s)"))
+        reminder_count = self._scheduled_reminder_count([task.get("id")])
+        if reminder_count:
+            parts.append(f"⏰ {reminder_count}")
         return " ".join(parts)
 
     def _tasks_of_plan(self, plan_id):
@@ -462,6 +470,7 @@ class PlanService:
             }
             self._add_history(plan, "created")
             self.store.put_plan(plan)
+            auto_rem = self._sync_due_reminder("plan", plan, ctx, lang, now)
             self.store.save()
         extra = []
         if due_dt:
@@ -469,6 +478,8 @@ class PlanService:
         extra.append(f"P{priority}")
         if tags:
             extra.append(("标签 " if lang == "zh" else "tags ") + " ".join(tags))
+        if auto_rem is not None and auto_rem.get("state") == "scheduled":
+            extra.append("已设到期提醒" if lang == "zh" else "due reminder set")
         suffix = "（" + "，".join(extra) + "）" if lang == "zh" else " (" + ", ".join(extra) + ")"
         if lang == "zh":
             return f"已添加计划 {plan_id}：{title}{suffix}"
@@ -607,6 +618,14 @@ class PlanService:
         progress = self._plan_progress(plan["id"])
         if progress:
             lines.append(("进度：" if zh else "Progress: ") + progress)
+        total_reminders = self._scheduled_reminder_count(
+            [plan["id"]] + [t["id"] for t in self._tasks_of_plan(plan["id"])]
+        )
+        if total_reminders:
+            lines.append(
+                ("待触发提醒：" if zh else "Scheduled reminders: ")
+                + str(total_reminders)
+            )
         tasks = sorted(self._tasks_of_plan(plan["id"]), key=self._plan_sort_key)
         lines.append((f"任务（{len(tasks)}）：" if zh else f"Tasks ({len(tasks)}):"))
         if not tasks:
@@ -656,6 +675,7 @@ class PlanService:
                 raise PlanError("no_fields")
             plan["updated_at"] = self.now().isoformat()
             self._add_history(plan, "edited", fields=changed)
+            self._sync_due_reminder("plan", plan, ctx, lang, self.now())
             self.store.save()
         return (f"已更新计划 {plan['id']}" if lang == "zh" else f"Plan updated {plan['id']}")
 
@@ -700,6 +720,11 @@ class PlanService:
             if new_status in ("done", "cancelled"):
                 task_ids = [t["id"] for t in self._tasks_of_plan(plan["id"])]
                 self._cancel_reminders([plan["id"]] + task_ids)
+            elif action == "reopen":
+                self._sync_due_reminder("plan", plan, ctx, lang, now)
+                for task in self._tasks_of_plan(plan["id"]):
+                    if task.get("status") in OPEN_TASK_STATUSES:
+                        self._sync_due_reminder("task", task, ctx, lang, now)
             self.store.save()
         if action == "done":
             return (
@@ -986,11 +1011,16 @@ class PlanService:
             }
             self._add_history(task, "created")
             self.store.put_task(task)
+            auto_rem = self._sync_due_reminder("task", task, ctx, lang, now)
             self.store.save()
         if lang == "zh":
             suffix = f"（{format_dt(due_dt)}）" if due_dt else ""
+            if auto_rem is not None and auto_rem.get("state") == "scheduled":
+                suffix += "（已设到期提醒）"
             return f"已为 {plan_id} 添加任务 {task_id}：{title}{suffix}"
         suffix = f" ({format_dt(due_dt)})" if due_dt else ""
+        if auto_rem is not None and auto_rem.get("state") == "scheduled":
+            suffix += " (due reminder set)"
         return f"Task {task_id} added to {plan_id}: {title}{suffix}"
 
     def _task_list(self, args, ctx, lang):
@@ -1104,6 +1134,7 @@ class PlanService:
                 raise PlanError("no_fields")
             task["updated_at"] = self.now().isoformat()
             self._add_history(task, "edited", fields=changed)
+            self._sync_due_reminder("task", task, ctx, lang, self.now())
             self.store.save()
         return (f"已更新任务 {task['id']}" if lang == "zh" else f"Task updated {task['id']}")
 
@@ -1157,6 +1188,8 @@ class PlanService:
             self._add_history(task, "status_changed", **{"from": old_status, "to": new_status})
             if new_status in ("done", "cancelled"):
                 self._cancel_reminders([task["id"]])
+            elif action == "reopen":
+                self._sync_due_reminder("task", task, ctx, lang, now)
             self.store.save()
         if action == "done":
             return (
@@ -1192,6 +1225,119 @@ class PlanService:
         for rem in self.store.all_reminders().values():
             if rem.get("target_id") in ids and rem.get("state") == "scheduled":
                 rem["state"] = "cancelled"
+
+    def _scheduled_reminder_count(self, target_ids):
+        ids = {str(t) for t in target_ids if t}
+        return sum(
+            1
+            for rem in self.store.all_reminders().values()
+            if rem.get("state") == "scheduled" and str(rem.get("target_id")) in ids
+        )
+
+    def _auto_reminder_for(self, target_kind, target_id):
+        for rem in self.store.all_reminders().values():
+            if (
+                rem.get("auto")
+                and rem.get("target_kind") == target_kind
+                and str(rem.get("target_id")) == str(target_id)
+            ):
+                return rem
+        return None
+
+    def _sync_due_reminder(self, target_kind, target, ctx, lang, now):
+        """把计划/任务的 due_at 同步为一条自动到期提醒（auto=True，一次性）。"""
+        owner = self._owner(ctx)
+        session = self._session(ctx)
+        existing = self._auto_reminder_for(target_kind, target["id"])
+        due_dt = (
+            parse_stored_dt(target.get("due_at"), self.tz)
+            if target.get("due_at")
+            else None
+        )
+        open_statuses = OPEN_PLAN_STATUSES if target_kind == "plan" else OPEN_TASK_STATUSES
+        should_schedule = bool(
+            due_dt is not None
+            and due_dt > now
+            and target.get("status") in open_statuses
+        )
+        if should_schedule and target_kind == "task":
+            parent = self.store.get_plan(target.get("plan_id"))
+            if parent is None or parent.get("status") not in OPEN_PLAN_STATUSES:
+                should_schedule = False
+        if not should_schedule:
+            if existing is not None and existing.get("state") == "scheduled":
+                existing["state"] = "cancelled"
+                existing["updated_at"] = now.isoformat()
+            return existing
+
+        recipients = [owner]
+        sessions = [session] if session else []
+        # 已有同一时间的待触发手动提醒时，不再生成重复的到期自动提醒
+        if existing is None:
+            due_ts = due_dt.timestamp()
+            for rem in self.store.all_reminders().values():
+                if (
+                    not rem.get("auto")
+                    and rem.get("target_id") == target["id"]
+                    and rem.get("state") == "scheduled"
+                    and abs(float(rem.get("fire_at_ts") or 0) - due_ts) < 1
+                ):
+                    return None
+        if existing is not None:
+            same_fire = float(existing.get("fire_at_ts") or 0) == due_dt.timestamp()
+            existing["fire_at"] = due_dt.isoformat()
+            existing["fire_at_ts"] = due_dt.timestamp()
+            existing["subject"] = str(target.get("title") or "")
+            existing["recipients"] = recipients
+            existing["recipient_sessions"] = sessions
+            existing["session"] = session
+            existing["lang"] = lang
+            existing["updated_at"] = now.isoformat()
+            if (
+                not same_fire
+                or existing.get("state") in ("cancelled", "missed")
+            ):
+                existing["state"] = "scheduled"
+                existing["attempts"] = 0
+            return existing
+
+        scheduled = len([
+            r for r in self.store.all_reminders().values()
+            if r.get("target_id") == target["id"]
+            and r.get("state") == "scheduled"
+        ])
+        if scheduled >= self.settings.max_reminders_per_item:
+            logger.warning(
+                f"due auto reminder skipped (limit {self.settings.max_reminders_per_item}) "
+                f"for {target['id']}"
+            )
+            return None
+        rid = f"rm_auto_{target['id']}"
+        if self.store.get_reminder(rid) is not None:
+            rid = self.store.next_id("rm_")
+        rem = {
+            "id": rid,
+            "target_id": target["id"],
+            "target_kind": target_kind,
+            "auto": True,
+            "subject": str(target.get("title") or ""),
+            "owner_id": owner,
+            "session": session,
+            "recipients": recipients,
+            "recipient_sessions": sessions,
+            "fire_at": due_dt.isoformat(),
+            "fire_at_ts": due_dt.timestamp(),
+            "repeat": "none",
+            "until": None,
+            "state": "scheduled",
+            "attempts": 0,
+            "last_fired_at": None,
+            "lang": lang,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        }
+        self.store.put_reminder(rem)
+        return rem
 
     def _open_tasks(self, owner, plan_id=None):
         return [
