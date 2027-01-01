@@ -52,6 +52,11 @@ class FakeContext:
         return True
 
 
+class FalseContext:
+    async def send_message(self, session, chain):
+        return False
+
+
 class KeywordParseTest(unittest.TestCase):
     def test_namespace_aliases(self):
         self.assertEqual(Command.match("plan add x")[0], Command.PLAN)
@@ -765,7 +770,7 @@ class AutoReminderTest(BaseServiceTest):
         )
         self.assertEqual(count, 1)
         self.assertEqual(len(ctx.sent), 1)
-        self.assertIn("计划提醒", ctx.sent[0][1][0].text)
+        self.assertIn("计划提醒", ctx.sent[0][1].chain[0].text)
         self.assertEqual(
             list(self.store.all_reminders().values())[0]["state"], "fired"
         )
@@ -1085,7 +1090,7 @@ class SchedulerTest(BaseServiceTest):
         rem = list(self.store.all_reminders().values())[0]
         self.assertEqual(rem["state"], "fired")
         self.assertEqual(ctx.sent[0][0], self.ctx["session"])
-        self.assertIn("任务提醒", ctx.sent[0][1][0].text)
+        self.assertIn("任务提醒", ctx.sent[0][1].chain[0].text)
         asyncio.run(scheduler.scan_once(due))
         self.assertEqual(len(ctx.sent), 1)
 
@@ -1126,6 +1131,20 @@ class SchedulerTest(BaseServiceTest):
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "scheduled")
         asyncio.run(scheduler.scan_once(due))
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "missed")
+
+    def test_send_return_false_counts_as_failure(self):
+        self._make_reminder()
+        ctx = FalseContext()
+        scheduler = ReminderScheduler(self.service, ctx, self.settings)
+        due = datetime(2027, 1, 2, 9, 0, tzinfo=TZ)
+        asyncio.run(scheduler.scan_once(due))
+        rem = list(self.store.all_reminders().values())[0]
+        self.assertEqual(rem["state"], "scheduled")
+        self.assertEqual(rem["attempts"], 1)
+        asyncio.run(scheduler.scan_once(due))
+        self.assertEqual(
+            list(self.store.all_reminders().values())[0]["state"], "missed"
+        )
 
     def test_sends_to_custom_recipients(self):
         self.add_plan()

@@ -9,6 +9,11 @@ from datetime import datetime, timedelta
 import astrbot.api.message_components as Comp
 from astrbot.api import logger
 
+try:
+    from astrbot.api.event import MessageChain
+except ImportError:  # 兼容未从 api.event 导出 MessageChain 的版本
+    from astrbot.core.message.message_event_result import MessageChain
+
 from .parser import parse_stored_dt
 
 
@@ -119,7 +124,11 @@ class ReminderScheduler:
             if not sessions:
                 raise RuntimeError("no recipient session")
             for session in sessions:
-                await self.context.send_message(session, [Comp.Plain(text)])
+                sent = await self.context.send_message(
+                    session, MessageChain([Comp.Plain(text)])
+                )
+                if sent is False:
+                    raise RuntimeError(f"no platform found for session {session}")
         except Exception as exc:
             rem["attempts"] = int(rem.get("attempts") or 0) + 1
             if rem["attempts"] >= self.settings.reminder_max_attempts:

@@ -4,6 +4,15 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.4.2] - 2027-01-01
+
+### Fixed
+- 主动提醒发送失败：AstrBot `Context.send_message` 需要 `MessageChain`（aiocqhttp 发送时访问 `message_chain.chain`）；之前传普通 list 会抛异常，导致提醒无法送达。现改为 `MessageChain([Plain(text)])`。
+- 发送返回 `False`（未找到平台/会话）按失败处理并重试，不再误标为已触发。
+
+### Tests
+- 新增发送返回 False 的重试用例；共 135 个单测通过；冒烟通过。
+
 ## [v1.4.1] - 2027-01-01
 
 ### Added

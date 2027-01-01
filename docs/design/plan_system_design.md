@@ -838,8 +838,12 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 使用 AstrBot 主动消息接口（[官方文档](https://docs.astrbot.app/dev/star/guides/send-message.md)）：
 
 ```python
-await self.context.send_message(rem["session"], [Comp.Plain(text)])
+from astrbot.api.event import MessageChain
+await self.context.send_message(rem["session"], MessageChain([Comp.Plain(text)]))
 ```
+
+- **必须传 `MessageChain`**（AstrBot/aiocqhttp 发送时访问 `message_chain.chain`；传普通 list 会抛异常导致提醒发不出）；发送前校验目标；
+- `send_message` 返回 `False` 表示未找到平台/会话，按发送失败处理并重试，不能当成成功；
 
 - 文案按 `rem["lang"]` 选择中/英模板：
   - 中文：`⏰ 计划提醒：{title}（截止 {due}）` / `⏰ 任务提醒：{title}（{due}）`
@@ -888,8 +892,10 @@ async def scan_once(self, now=None):
             rem["fire_at"], rem["fire_at_ts"] = next_occurrence(rem, now)
             self.store.put_reminder(rem); continue
         try:
-            await self.context.send_message(
-                rem["session"], [Comp.Plain(reminder_text(target, rem))])
+            sent = await self.context.send_message(
+                rem["session"], MessageChain([Comp.Plain(reminder_text(target, rem))]))
+            if sent is False:
+                raise RuntimeError("no platform for session")
             rem["attempts"] = 0; rem["last_fired_at"] = iso(now)
             if rem["repeat"] == "none":
                 rem["state"] = "fired"

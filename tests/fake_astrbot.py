@@ -90,8 +90,13 @@ def install_fake_astrbot():
     class AstrMessageEvent:
         pass
 
+    class MessageChain:
+        def __init__(self, chain=None):
+            self.chain = list(chain or [])
+
     event_mod.filter = _Filter()
     event_mod.AstrMessageEvent = AstrMessageEvent
+    event_mod.MessageChain = MessageChain
     event_mod.EventMessageType = _EventMessageType
 
     star_mod = types.ModuleType("astrbot.api.star")
