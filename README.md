@@ -90,6 +90,11 @@ abot plan list week
 abot task list overdue
 abot task done tk_000002 进展顺利
 abot plan remind tk_000002 2026-12-12 17:00 | every=none
+abot plan cancel pl_000001                  # 取消计划（状态改为 cancelled）
+abot plan del pl_000001                     # 彻底删除计划（级联子计划/任务/提醒）
+abot 彻底删除pl_000001                       # 删除快捷写法（带 pl_ 或 tk_ ID）
+abot task del tk_000002                     # 彻底删除任务（级联提醒）
+abot 取消提醒tk_000002                       # 取消该任务提醒（也可用 plan/task unremind）
 abot plan show pl_000001
 abot plan review week
 ```
@@ -100,6 +105,8 @@ abot plan review week
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
+- **取消 vs 删除**：`cancel` 只把状态改为 `cancelled`，已取消的计划/任务不能再次 `cancel`，需要彻底删除时用 `del`/`delete`；`plan del` 会级联删除子计划、任务和提醒，`task del` 会级联删除提醒；提醒本身用 `unremind` 取消（或随计划/任务删除自动清理）；
+- **删除快捷写法**：明确写出 ID 的 `abot 删除pl_000005`、`abot 彻底删除pl_000005`、`abot 删除任务tk_000002`、`abot 取消提醒tk_000002` 会被直接归一化为对应命令，不经过自然语言模型；默认自然语言白名单仍不放开任意描述式删除，避免误删（需要放开可用配置 `plan_nl_allow_commands` 加入 `plan.del` / `task.del`）；
 - **计划树图片卡片**：默认 `plan tree` 输出可复制的纯文本；`abot plan tree image`（或 `计划树 图片`）用本地 Pillow 渲染 PNG（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；`abot plan tree text` 强制文本；生成失败回退文本；配置 `plan_tree_render_mode`（默认 text，可设为 image）控制默认模式，`plan_image_render` 可关闭图片渲染；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；
 - **任务列表/提醒列表图片**：`abot task list`、`abot plan reminders`（或 `task reminders`）默认同样输出可复制文本；加 `image`（如 `abot task list image`、`abot plan reminders image`）输出图片卡片；`text` 强制文本；配置 `task_list_render_mode`、`reminder_list_render_mode` 可设默认模式；任务列表图片包含状态、任务 ID、所属计划、截止、阻塞/逾期与提醒数，提醒列表图片包含目标、触发时间、重复规则与状态；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；

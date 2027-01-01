@@ -6,6 +6,7 @@
 所有阻塞操作(db/tts/asr/crawl)经 asyncio.to_thread 下放线程池, 不卡事件循环。
 """
 import asyncio
+import re
 
 import astrbot.api.message_components as Comp
 from .bot_utils.bot import Bot
@@ -61,10 +62,44 @@ def _ensure_bot():
     return bot
 
 
+_DELETE_SHORTCUT_RE = re.compile(
+    r"^\s*(?:请|帮我|请帮我)?\s*(?:彻底)?(?:删除|删掉|移除|delete|remove)\s*"
+    r"(?:计划|任务|plan|task)?\s*(pl_\d+|tk_\d+)\s*(?:吧|。|！|!)?\s*$",
+    re.I,
+)
+_REMINDER_SHORTCUT_RE = re.compile(
+    r"^\s*(?:请|帮我|请帮我)?\s*(?:彻底)?(?:删除|删掉|移除|取消|delete|remove|cancel)\s*"
+    r"(?:提醒|reminder)\s*(pl_\d+|tk_\d+)\s*(?:吧|。|！|!)?\s*$",
+    re.I,
+)
+
+
+def _normalize_delete_shortcut(text):
+    """把“删除 pl_000005 / 彻底删除 tk_... / 取消提醒 tk_...”归一化为显式命令。"""
+    raw = str(text or "").strip()
+    reminder_match = _REMINDER_SHORTCUT_RE.fullmatch(raw)
+    if reminder_match:
+        target_id = reminder_match.group(1)
+        namespace = "plan" if target_id.startswith("pl_") else "task"
+        if re.search(r"[\u4e00-\u9fff]", raw):
+            label = "计划" if namespace == "plan" else "任务"
+            return f"{label} 取消提醒 {target_id}"
+        return f"{namespace} unremind {target_id}"
+    match = _DELETE_SHORTCUT_RE.fullmatch(raw)
+    if not match:
+        return raw
+    target_id = match.group(1)
+    namespace = "plan" if target_id.startswith("pl_") else "task"
+    if re.search(r"[\u4e00-\u9fff]", raw):
+        label = "计划" if namespace == "plan" else "任务"
+        return f"{label} 删除 {target_id}"
+    return f"{namespace} del {target_id}"
+
+
 def process_event(text, ctx=None):
     """同步命令分发与对话入口(插件线程池与 CLI 共用)。"""
     ctx = ctx or {}
-    text = (text or "").strip()
+    text = _normalize_delete_shortcut((text or "").strip())
     if not text:
         return HELP_TEXT
     _ensure_bot()
@@ -116,6 +151,8 @@ async def handle_message(text, ctx=None):
     caller_ctx = ctx if isinstance(ctx, dict) else None
     ctx = dict(ctx or {})
     text = (text or "").strip()
+    history_text = text
+    text = _normalize_delete_shortcut(text)
     if not text:
         return HELP_TEXT
     history_key = _history_key(ctx)
@@ -135,7 +172,7 @@ async def handle_message(text, ctx=None):
     if reply is None:
         reply = await asyncio.to_thread(process_event, text, ctx)
     if history_key and reply:
-        _remember_exchange(history_key, text, reply)
+        _remember_exchange(history_key, history_text, reply)
     if caller_ctx is not None:
         for key in (
             "_plan_tree_image",

@@ -1876,6 +1876,34 @@ class MainIntegrationTest(unittest.TestCase):
         self.assertIn("pl_000001", listing)
         self.assertIn("周报", listing)
 
+    def test_delete_shortcut_for_cancelled_plan_and_task(self):
+        store = self.main._ensure_bot().plan_service.store
+        self.main.process_event("plan add 旧计划")
+        self.main.process_event("plan cancel pl_000001")
+        reply = asyncio.run(self.main.handle_message("彻底删除pl_000001"))
+        self.assertIn("已删除计划", reply)
+        self.assertIsNone(store.get_plan("pl_000001"))
+
+        self.main.process_event("plan add 任务计划")
+        self.main.process_event("task add pl_000002 | title=待删除任务")
+        reply = asyncio.run(self.main.handle_message("删除任务tk_000003"))
+        self.assertIn("已删除任务", reply)
+        self.assertIsNone(store.get_task("tk_000003"))
+
+    def test_reminder_cancel_shortcut(self):
+        store = self.main._ensure_bot().plan_service.store
+        self.main.process_event("plan add 提醒测试")
+        self.main.process_event("task add pl_000001 | title=被提醒任务")
+        self.main.process_event("task remind tk_000002 2027-02-01 10:00")
+        reply = asyncio.run(self.main.handle_message("取消提醒tk_000002"))
+        self.assertIn("已取消", reply)
+        cancelled = [
+            r for r in store.all_reminders().values()
+            if r.get("target_id") == "tk_000002"
+            and r.get("state") == "cancelled"
+        ]
+        self.assertTrue(cancelled)
+
     def test_help_mentions_plan_and_task(self):
         reply = self.main.process_event("help")
         self.assertIn("abot plan", reply)
