@@ -15,6 +15,7 @@ import uuid
 from functools import lru_cache
 
 from .parser import format_dt
+from .service import OPEN_TASK_STATUSES
 
 TEXT = "#0F172A"
 MUTED = "#64748B"
@@ -204,10 +205,12 @@ def _default_cache_dir():
 
 def _cleanup_cache(cache_dir, keep=40):
     try:
-        files = [
-            (os.path.getmtime(path), path)
-            for path in glob.glob(os.path.join(cache_dir, "plan_tree_*.png"))
-        ]
+        files = []
+        for prefix in ("plan_tree_", "task_list_", "reminder_list_"):
+            files.extend(
+                (os.path.getmtime(path), path)
+                for path in glob.glob(os.path.join(cache_dir, f"{prefix}*.png"))
+            )
         files.sort(reverse=True)
         for _mtime, path in files[keep:]:
             try:
@@ -216,6 +219,20 @@ def _cleanup_cache(cache_dir, keep=40):
                 pass
     except Exception:
         pass
+
+
+def _save_card_image(canvas, prefix, owner, output_dir=None):
+    cache_dir = output_dir or _default_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
+    safe_owner = re.sub(r"[^A-Za-z0-9_-]", "_", str(owner or "user")) or "user"
+    filename = (
+        f"{prefix}_{safe_owner}_{int(time.time() * 1000)}_"
+        f"{uuid.uuid4().hex[:6]}.png"
+    )
+    path = os.path.join(cache_dir, filename)
+    canvas.save(path, "PNG")
+    _cleanup_cache(cache_dir)
+    return path
 
 
 def _draw_checkbox(draw, x, y, status):
@@ -436,14 +453,288 @@ def render_plan_tree_image(service, owner, lang="zh", now=None, output_dir=None)
             y = _draw_node(draw, service, node, 0, y, lang, labels)
             y += ROOT_GAP
 
-    cache_dir = output_dir or _default_cache_dir()
-    os.makedirs(cache_dir, exist_ok=True)
-    safe_owner = re.sub(r"[^A-Za-z0-9_-]", "_", str(owner or "user")) or "user"
-    filename = (
-        f"plan_tree_{safe_owner}_{int(time.time() * 1000)}_"
-        f"{uuid.uuid4().hex[:6]}.png"
+    return _save_card_image(canvas, "plan_tree", owner, output_dir)
+
+
+REMINDER_STATE_LABELS = {
+    "scheduled": ("待触发", "scheduled"),
+    "fired": ("已触发", "fired"),
+    "missed": ("已错过", "missed"),
+}
+REMINDER_STATE_COLORS = {
+    "scheduled": "#2563EB",
+    "fired": "#16A34A",
+    "missed": "#DC2626",
+}
+REPEAT_LABELS = {
+    "none": ("一次", "once"),
+    "daily": ("每天", "daily"),
+    "weekly": ("每周", "weekly"),
+    "monthly": ("每月", "monthly"),
+}
+TARGET_KIND_LABELS = {
+    "plan": ("计划", "plan"),
+    "task": ("任务", "task"),
+}
+
+
+def _draw_chip(draw, x_right, y, text, color, font):
+    chip_w = int(draw.textlength(text, font=font)) + 18
+    chip_h = 22
+    chip_x = x_right - chip_w
+    draw.rounded_rectangle(
+        [chip_x, y, chip_x + chip_w, y + chip_h],
+        radius=11,
+        fill=color,
     )
-    path = os.path.join(cache_dir, filename)
-    canvas.save(path, "PNG")
-    _cleanup_cache(cache_dir)
-    return path
+    tw = draw.textlength(text, font=font)
+    draw.text(
+        (chip_x + (chip_w - tw) / 2, y + 4),
+        text,
+        font=font,
+        fill="#FFFFFF",
+    )
+    return chip_x
+
+
+def _task_list_labels(lang):
+    zh = lang == "zh"
+    return {
+        "title": "任务列表" if zh else "Task list",
+        "unit": "个任务" if zh else "tasks",
+        "none": "（无）" if zh else "(none)",
+        "due": "截止" if zh else "due",
+        "plan": "计划" if zh else "plan",
+        "blocked": "阻塞" if zh else "blocked",
+        "overdue": "逾期" if zh else "overdue",
+        "days": "天" if zh else "day(s)",
+        "reminders": "提醒" if zh else "reminders",
+    }
+
+
+def _reminder_list_labels(lang):
+    zh = lang == "zh"
+    return {
+        "title": "提醒列表" if zh else "Reminder list",
+        "unit": "条提醒" if zh else "reminders",
+        "none": "（无）" if zh else "(none)",
+        "fire": "触发" if zh else "fires",
+        "target": "对象" if zh else "target",
+        "repeat": "重复" if zh else "repeat",
+        "auto": "自动" if zh else "auto",
+    }
+
+
+def _draw_task_list_card(draw, service, task, card_x, card_y, card_w, lang, labels, now):
+    card_h = 82
+    status = task.get("status", "todo")
+    color = _status_color(status)
+    draw.rounded_rectangle(
+        [card_x, card_y, card_x + card_w, card_y + card_h],
+        radius=14,
+        fill=CARD,
+        outline=BORDER,
+        width=1,
+    )
+    draw.rounded_rectangle(
+        [card_x, card_y + 14, card_x + 6, card_y + card_h - 14],
+        radius=3,
+        fill=color,
+    )
+    title_font = _load_font(18, True)
+    meta_font = _load_font(12, False)
+    chip_font = _load_font(11, True)
+    chip_x = _draw_chip(
+        draw,
+        card_x + card_w - 16,
+        card_y + 10,
+        _status_label(status, lang),
+        color,
+        chip_font,
+    )
+    title_x = card_x + 46
+    title_max = chip_x - title_x - 12
+    max_title_w = max(100, title_max - 0)
+    title = _fit_text(draw, task.get("title", ""), title_font, max_title_w)
+    title_color = "#94A3B8" if status in ("done", "cancelled") else TEXT
+    _draw_checkbox(draw, card_x + 20, card_y + 14, status)
+    draw.text((title_x, card_y + 9), title, font=title_font, fill=title_color)
+    if title and status in ("done", "cancelled"):
+        tw = draw.textlength(title, font=title_font)
+        draw.line(
+            [(title_x, card_y + 21), (title_x + tw, card_y + 21)],
+            fill="#94A3B8",
+            width=1,
+        )
+
+    meta_parts = [str(task.get("id") or "")]
+    plan_id = str(task.get("plan_id") or "")
+    if plan_id:
+        plan = service.store.get_plan(plan_id)
+        plan_label = plan_id
+        if plan is not None and plan.get("title"):
+            plan_label = f"{plan_id} {plan['title']}"
+        meta_parts.append(f"{labels['plan']} {plan_label}")
+    due = format_dt(task.get("due_at"), service.tz) if task.get("due_at") else ""
+    if due:
+        meta_parts.append(f"{labels['due']} {due}")
+    if task.get("status") == "blocked" and task.get("blocked_reason"):
+        meta_parts.append(f"{labels['blocked']} {task['blocked_reason']}")
+    days = service._overdue_days(task, OPEN_TASK_STATUSES, now)
+    if days:
+        meta_parts.append(f"{labels['overdue']} {days} {labels['days']}")
+    rem_count = service._scheduled_reminder_count([task.get("id")])
+    if rem_count:
+        meta_parts.append(f"{labels['reminders']} {rem_count}")
+    meta = " · ".join(part for part in meta_parts if part)
+    meta = _fit_text(draw, meta, meta_font, card_w - 66)
+    draw.text((title_x, card_y + 42), meta, font=meta_font, fill=MUTED)
+
+
+def render_task_list_image(
+    service, owner, lang="zh", args=None, now=None, output_dir=None
+):
+    """渲染任务列表（当前分页）为 PNG，返回文件路径。"""
+    if lang not in ("zh", "en"):
+        lang = "zh"
+    Image, ImageDraw, _ImageFont = _get_pillow()
+    now = now or service.now()
+    labels = _task_list_labels(lang)
+    args = args or {}
+    items, slice_items, page, total_pages = service._task_list_frame(args, owner)
+    title_font = _load_font(28, True)
+    count_font = _load_font(13, False)
+    empty_font = _load_font(16, False)
+
+    board_y = 104
+    card_h = 82
+    gap = 12
+    footer = service._page_footer("task", page, total_pages, lang)
+    if slice_items:
+        body_h = len(slice_items) * card_h + (len(slice_items) - 1) * gap
+        height = board_y + body_h + (40 if footer else 0) + 24
+    else:
+        height = 240
+    canvas = Image.new("RGB", (WIDTH, height), BG)
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle([32, 26, 38, 58], radius=3, fill=ACCENT)
+    draw.text((50, 22), labels["title"], font=title_font, fill=TEXT)
+    count_text = f"{len(items)} {labels['unit']}"
+    count_w = draw.textlength(count_text, font=count_font)
+    draw.text((WIDTH - 32 - count_w, 34), count_text, font=count_font, fill=MUTED)
+
+    if not slice_items:
+        draw.text((32, board_y + 20), labels["none"], font=empty_font, fill=MUTED)
+    else:
+        y = board_y
+        for task in slice_items:
+            _draw_task_list_card(
+                draw, service, task, 32, y, WIDTH - 64, lang, labels, now
+            )
+            y += card_h + gap
+        if footer:
+            footer_font = _load_font(12, False)
+            footer_text = _fit_text(draw, footer, footer_font, WIDTH - 64)
+            draw.text((32, y + 12), footer_text, font=footer_font, fill=MUTED)
+
+    return _save_card_image(canvas, "task_list", owner, output_dir)
+
+
+def _draw_reminder_card(draw, service, rem, card_x, card_y, card_w, lang, labels):
+    card_h = 82
+    state = rem.get("state", "scheduled")
+    color = REMINDER_STATE_COLORS.get(state, "#2563EB")
+    draw.rounded_rectangle(
+        [card_x, card_y, card_x + card_w, card_y + card_h],
+        radius=14,
+        fill=CARD,
+        outline=BORDER,
+        width=1,
+    )
+    draw.rounded_rectangle(
+        [card_x, card_y + 14, card_x + 6, card_y + card_h - 14],
+        radius=3,
+        fill=color,
+    )
+    title_font = _load_font(18, True)
+    meta_font = _load_font(12, False)
+    chip_font = _load_font(11, True)
+    state_zh, state_en = REMINDER_STATE_LABELS.get(
+        state, (str(state), str(state))
+    )
+    state_text = state_zh if lang == "zh" else state_en
+    chip_x = _draw_chip(
+        draw,
+        card_x + card_w - 16,
+        card_y + 10,
+        state_text,
+        color,
+        chip_font,
+    )
+    _kind, target = service.reminder_targets(rem)
+    subject = str(
+        rem.get("subject")
+        or ((target or {}).get("title") or "")
+        or rem.get("target_id")
+        or ""
+    )
+    title = _fit_text(draw, subject, title_font, chip_x - (card_x + 20) - 12)
+    draw.text((card_x + 20, card_y + 9), title, font=title_font, fill=TEXT)
+
+    meta_parts = [str(rem.get("id") or "")]
+    kind, target = service.reminder_targets(rem)
+    kind_zh, kind_en = TARGET_KIND_LABELS.get(kind, (str(kind), str(kind)))
+    kind_text = kind_zh if lang == "zh" else kind_en
+    meta_parts.append(
+        f"{labels['target']} {kind_text} {rem.get('target_id') or ''}".strip()
+    )
+    fire = format_dt(rem.get("fire_at"), service.tz)
+    meta_parts.append(f"{labels['fire']} {fire}")
+    repeat_zh, repeat_en = REPEAT_LABELS.get(
+        rem.get("repeat", "none"), (str(rem.get("repeat")), str(rem.get("repeat")))
+    )
+    meta_parts.append(f"{labels['repeat']} {repeat_zh if lang == 'zh' else repeat_en}")
+    if rem.get("auto"):
+        meta_parts.append(labels["auto"])
+    meta = " · ".join(part for part in meta_parts if part)
+    meta = _fit_text(draw, meta, meta_font, card_w - 40)
+    draw.text((card_x + 20, card_y + 42), meta, font=meta_font, fill=MUTED)
+
+
+def render_reminder_list_image(service, owner, lang="zh", now=None, output_dir=None):
+    """渲染提醒列表为 PNG，返回文件路径。"""
+    if lang not in ("zh", "en"):
+        lang = "zh"
+    Image, ImageDraw, _ImageFont = _get_pillow()
+    labels = _reminder_list_labels(lang)
+    rems = service._reminder_list_items(owner)
+    title_font = _load_font(28, True)
+    count_font = _load_font(13, False)
+    empty_font = _load_font(16, False)
+
+    board_y = 104
+    card_h = 82
+    gap = 12
+    if rems:
+        height = board_y + len(rems) * card_h + (len(rems) - 1) * gap + 24
+    else:
+        height = 240
+    canvas = Image.new("RGB", (WIDTH, height), BG)
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle([32, 26, 38, 58], radius=3, fill=ACCENT)
+    draw.text((50, 22), labels["title"], font=title_font, fill=TEXT)
+    count_text = f"{len(rems)} {labels['unit']}"
+    count_w = draw.textlength(count_text, font=count_font)
+    draw.text((WIDTH - 32 - count_w, 34), count_text, font=count_font, fill=MUTED)
+
+    if not rems:
+        draw.text((32, board_y + 20), labels["none"], font=empty_font, fill=MUTED)
+    else:
+        y = board_y
+        for rem in rems:
+            _draw_reminder_card(
+                draw, service, rem, 32, y, WIDTH - 64, lang, labels
+            )
+            y += card_h + gap
+
+    return _save_card_image(canvas, "reminder_list", owner, output_dir)

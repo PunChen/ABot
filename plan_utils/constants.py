@@ -198,6 +198,16 @@ class PlanSettings:
             _cfg_get(cfg, "plan_tree_render_mode", DEFAULT_TREE_RENDER_MODE) or "text"
         ).strip().lower()
         self.tree_render_mode = tree_mode if tree_mode in ("text", "image") else "text"
+        task_mode = str(
+            _cfg_get(cfg, "task_list_render_mode", DEFAULT_TREE_RENDER_MODE) or "text"
+        ).strip().lower()
+        self.task_list_render_mode = task_mode if task_mode in ("text", "image") else "text"
+        reminder_mode = str(
+            _cfg_get(cfg, "reminder_list_render_mode", DEFAULT_TREE_RENDER_MODE) or "text"
+        ).strip().lower()
+        self.reminder_list_render_mode = (
+            reminder_mode if reminder_mode in ("text", "image") else "text"
+        )
         self.reminder_scan_interval_s = max(
             1.0,
             _as_float(

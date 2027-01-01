@@ -342,32 +342,64 @@ class ABot(Star):
         except Exception as e:
             logger.error(f"handle voice failed: {e}")
 
-    async def _plan_tree_image_path(self, message_ret, ctx):
+    async def _image_result_path(self, message_ret, ctx):
         if bot is None:
             return None
         settings = getattr(bot, "plan_settings", None)
         if settings is None or not getattr(settings, "image_render", False):
             return None
-        if not (ctx or {}).get("_plan_tree_image"):
-            return None
+        ctx = ctx or {}
         text = str(message_ret or "").strip()
-        if not (text.startswith("计划树（") or text.startswith("Plan tree (")):
+        service = bot.plan_service
+        owner = str(ctx.get("owner_id", "local"))
+        lang = service.resolve_lang(ctx, text)
+
+        kind = None
+        if ctx.get("_plan_tree_image") and (
+            text.startswith("计划树（") or text.startswith("Plan tree (")
+        ):
+            kind = "plan_tree"
+        elif ctx.get("_task_list_image") and (
+            text.startswith("任务（") or text.startswith("Tasks (")
+        ):
+            kind = "task_list"
+        elif ctx.get("_reminder_list_image") and (
+            text.startswith("提醒（") or text.startswith("Reminders (")
+        ):
+            kind = "reminder_list"
+        if kind is None:
             return None
         try:
-            from .plan_utils.image_render import render_plan_tree_image
+            from .plan_utils.image_render import (
+                render_plan_tree_image,
+                render_reminder_list_image,
+                render_task_list_image,
+            )
 
-            service = bot.plan_service
-            owner = str((ctx or {}).get("owner_id", "local"))
-            lang = service.resolve_lang(ctx, text)
+            if kind == "plan_tree":
+                return await asyncio.to_thread(
+                    render_plan_tree_image, service, owner, lang, service.now()
+                )
+            if kind == "task_list":
+                payload = ctx.get("_task_list_image")
+                args = payload.get("args") if isinstance(payload, dict) else {}
+                return await asyncio.to_thread(
+                    render_task_list_image,
+                    service,
+                    owner,
+                    lang,
+                    args or {},
+                    service.now(),
+                )
             return await asyncio.to_thread(
-                render_plan_tree_image, service, owner, lang, service.now()
+                render_reminder_list_image, service, owner, lang, service.now()
             )
         except Exception as exc:
-            logger.warning(f"render plan tree image failed: {exc}")
+            logger.warning(f"render plan image failed ({kind}): {exc}")
             return None
 
     async def _build_result_for(self, event, message_ret, ctx):
-        image_path = await self._plan_tree_image_path(message_ret, ctx)
+        image_path = await self._image_result_path(message_ret, ctx)
         if image_path:
             return event.image_result(image_path)
         return await self._build_result(event, message_ret)

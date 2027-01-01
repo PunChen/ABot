@@ -103,7 +103,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 - **计划内容以 5W+1H 存储**：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不设正式/非正式标志；
 - **任务描述目标与过程**：`what`（本次目标）、`how`（过程/方法）、`who`（执行人，默认创建者）；
 - **提醒是任务的执行监督**：手动新提醒挂到任务；没有指定目标时，在默认计划 `pl_000000` 下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
-- **查看提醒**：`plan reminders` / `task reminders`（别名 `提醒列表`/`查看提醒`/`remind list`）列出当前用户非 cancelled 提醒（包含默认计划下的临时提醒）；
+- **查看提醒**：`plan reminders` / `task reminders`（别名 `提醒列表`/`查看提醒`/`remind list`）列出当前用户非 cancelled 提醒（包含默认计划下的临时提醒）；`task list` 与提醒列表默认输出可复制文本，支持 `image`/`text` 模式和对应默认配置；
 - **升级兼容**：旧版本按 owner 生成的默认计划（`is_default=true`、非 `pl_000000`）在启动时迁移/合并到 `pl_000000`（任务与提醒引用一并重映射）；默认计划在导出/导入时保留但不可被导入修改；
 - **到期自动提醒**：计划/任务设置或修改 `due_at` 时会自动同步一条 `auto=true` 的一次性到期提醒（收件人默认创建者）；计划到期提醒目标为计划、任务到期提醒目标为任务；修改 `due_at` 自动改期，清除 `due_at`/完成/取消自动取消，重开恢复未来时间的提醒；调度器启动时对历史数据幂等补建；
 - 计划删除 → 其全部任务与提醒级联删除；任务删除 → 其提醒级联删除；
@@ -504,6 +504,8 @@ abot task add pl_000001 | title=第 1 周：写周报 | what=提交第 1 周周�
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
 abot task add 临时任务 | 目标=买牛奶
 abot plan reminders
+abot task list image
+abot plan reminders image
 abot plan remind tk_000002 2026-12-12 17:00 | every=none
 abot 计划 提醒 pl_000001 2026-12-11 09:00 | 周期=每周
 abot plan remind | time=+1m | title=打字
@@ -687,7 +689,7 @@ abot <text>
   - 仅当目标对象本身存在歧义（如“那个计划”无法从引用/历史/上下文确定）才澄清，优先从引用消息、最近对话历史与当前计划/任务摘要中解析指代；
   - 计划/任务的 `due` 会自动生成到期提醒；用户给截止时间时填 `due`，不要为同一时间再发 `plan.remind`（除非用户额外要求提前/重复提醒）；
   - **批量创建**：用户一条消息要求创建多个计划/任务时，按顺序返回多个 `plan.add`/`task.add` action（每个条目一个 action，不超过 `max_actions`；不合并为一个计划、不追问确认）；
-  - **子计划**：用户说“在 X 计划下建子计划”时，从上下文取 X 的 `id` 填入 `plan.add/plan.edit` 的 `parent_plan_id`；不要用默认计划 `pl_000000` 作父计划；`plan tree` 可查看层级；`plan.tree` 默认输出文本，仅当用户明确要求图片时设置 `mode=image`；
+  - **子计划**：用户说“在 X 计划下建子计划”时，从上下文取 X 的 `id` 填入 `plan.add/plan.edit` 的 `parent_plan_id`；不要用默认计划 `pl_000000` 作父计划；`plan tree` 可查看层级；`plan.tree` 默认输出文本，仅当用户明确要求图片时设置 `mode=image`；`task.list` 与提醒列表遵循同样规则；
 - `language`：zh/en，用于回复；最终回复语言仍优先用户显式偏好。
 
 ### 8.5 命令清单与参数 schema（NL 可见）
@@ -703,13 +705,13 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `plan.pause` / `plan.resume` | 暂停/恢复 | id |
 | `plan.done` / `plan.cancel` / `plan.reopen` | 计划状态 | id |
 | `task.add` | 添加执行任务；未给 `plan_id` 时放入默认计划 `pl_000000`（临时任务） | plan_id?, title?, what?, how?, who?, due?, note? |
-| `task.list` | 列出任务 | plan_id?/view?/page? |
+| `task.list` | 列出任务 | plan_id?/view?/page?/mode? |
 | `task.show` | 任务详情 | id |
 | `task.start` / `task.block` / `task.unblock` | 任务状态 | id, reason? |
 | `task.done` / `task.cancel` / `task.reopen` | 任务状态 | id, note? |
 | `task.edit` | 修改任务 | id, title?/what?/how?/who?/note?/due? |
 | `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划 `pl_000000` 创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
-| `plan.reminders` / `task.reminders` | 查看当前用户的提醒（含默认计划下的临时提醒） | 无 |
+| `plan.reminders` / `task.reminders` | 查看当前用户的提醒（含默认计划下的临时提醒） | mode?（text/image） |
 | `plan.tree` | 查看计划树（含子计划；默认计划不显示） | 无 |
 | `plan.review` | 复盘统计 | view? |
 | `plan.lang` | 设置语言 | lang |
@@ -1043,8 +1045,10 @@ message_ret = await asyncio.to_thread(process_event, message_str, ctx)
 | `plan.reply_language` | `auto` | 回复语言：auto / zh / en |
 | `plan.timezone` | 系统本地时区（如 `Asia/Shanghai`） | 时间解析与展示 |
 | `plan.page_size` | 10 | 列表分页大小 |
-| `plan.image_render` | true | 允许计划树图片渲染；关闭后 `plan tree` 始终输出文本 |
-| `plan.tree_render_mode` | text | `plan tree` 默认模式：text（可复制文本）或 image（图片卡片）；命令 `plan tree image/text` 可单次覆盖 |
+| `plan.image_render` | true | 允许计划树/任务列表/提醒列表图片渲染；关闭后这些视图始终输出文本 |
+| `plan_tree_render_mode` | text | `plan tree` 默认模式：text（可复制文本）或 image（图片卡片）；命令 `plan tree image/text` 可单次覆盖 |
+| `task_list_render_mode` | text | `task list` 默认模式：text 或 image；命令 `task list image/text` 可单次覆盖 |
+| `reminder_list_render_mode` | text | 提醒列表默认模式：text 或 image；命令 `reminders image/text` 可单次覆盖 |
 | `plan.reminder_scan_interval_s` | 30 | 扫描周期 |
 | `plan.reminder_missed_grace_s` | 86400 | 错过宽限 |
 | `plan.reminder_max_attempts` | 5 | 失败重试上限 |
@@ -1152,6 +1156,7 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 任务不写 `plan_id` 时进入默认计划（临时任务，默认标题 `临时任务`）；
 - [ ] 子计划：`parent` 创建/修改、`plan tree` 层级展示、递归进度、环检测、父子 owner/状态校验、删除/完成/取消级联、父计划结束不能重开子计划；
 - [ ] 计划树图片卡片：`plan tree` 默认文本；`plan tree image` 渲染 PNG，含层级/状态/进度/任务；渲染失败回退文本；`plan_image_render` 可关闭；`plan_tree_render_mode` 可设默认模式；
+- [ ] 任务列表/提醒列表图片：`task list image`、`reminders image` 渲染 PNG；默认文本；`task_list_render_mode`/`reminder_list_render_mode` 可设默认模式；渲染失败回退文本；
 - [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
 - [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；

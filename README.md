@@ -39,8 +39,10 @@ abot voice <on|off>          开启/关闭语音回复
 abot voice <private|group>   语音输入作用域（默认仅私聊）
 abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
 abot plan tree               查看计划树（默认文本；加 image 输出图片；默认计划不显示）
-abot plan reminders          查看当前用户的提醒（含默认计划下的临时提醒）
+abot plan reminders          查看当前用户的提醒（默认文本；加 image 输出图片）
 abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
+abot task list               任务列表（默认文本；加 image 输出图片）
+abot task reminders          提醒列表（同 abot plan reminders）
 abot 计划 <子命令> ...       同上（中文关键字）
 abot 任务 <子命令> ...       同上（中文关键字）
 abot stop                    停止并保存
@@ -81,6 +83,8 @@ abot plan add 口语 | parent=pl_000001 | what=能流利交流  # 在学英语�
 abot plan tree                              # 查看计划层级（默认文本）
 abot plan tree image                        # 计划树图片卡片
 abot plan tree text                         # 强制文本（可复制/修改）
+abot task list image                        # 任务列表图片卡片
+abot plan reminders image                   # 提醒列表图片卡片（task reminders image 亦可）
 abot plan reminders                         # 查看当前用户提醒（含默认计划的临时提醒）
 abot plan list week
 abot task list overdue
@@ -97,6 +101,7 @@ abot plan review week
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
 - **计划树图片卡片**：默认 `plan tree` 输出可复制的纯文本；`abot plan tree image`（或 `计划树 图片`）用本地 Pillow 渲染 PNG（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；`abot plan tree text` 强制文本；生成失败回退文本；配置 `plan_tree_render_mode`（默认 text，可设为 image）控制默认模式，`plan_image_render` 可关闭图片渲染；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；
+- **任务列表/提醒列表图片**：`abot task list`、`abot plan reminders`（或 `task reminders`）默认同样输出可复制文本；加 `image`（如 `abot task list image`、`abot plan reminders image`）输出图片卡片；`text` 强制文本；配置 `task_list_render_mode`、`reminder_list_render_mode` 可设默认模式；任务列表图片包含状态、任务 ID、所属计划、截止、阻塞/逾期与提醒数，提醒列表图片包含目标、触发时间、重复规则与状态；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；
 - 列表与详情会显示提醒状态：`plan list` / `task list` 中的 `⏰ N`，`plan show` 中的 `待触发提醒：N`，`task show` 列出提醒详情；
 - 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。

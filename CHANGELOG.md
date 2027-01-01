@@ -4,6 +4,21 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.8.2] - 2027-01-02
+
+### Added
+- 任务列表与提醒列表支持图片模式，与计划树保持一致：
+  - 默认输出可复制的纯文本；`abot task list image`、`abot plan reminders image` / `task reminders image` 输出图片卡片；`text` 强制文本；
+  - 支持 `mode` 字段及 `图片`/`图`/`文本` 别名；`remind list image` 等写法也可用；
+  - 任务列表图片：状态、任务 ID、所属计划、截止、阻塞/逾期、提醒数；
+  - 提醒列表图片：目标、触发时间、重复规则、状态、自动标记；
+  - 新增配置 `task_list_render_mode`、`reminder_list_render_mode`（默认 text；`plan_image_render` 仍为图片总开关）；
+  - NL 路由提示词与参数 schema 同步；任务/提醒图片请求通过 ctx 标记传递，默认文本不触发图片；
+  - 图片缓存统一保留最近 40 张，支持 `task_list_`/`reminder_list_` 前缀。
+
+### Tests
+- 新增任务/提醒列表默认文本与显式图片模式、解析、配置及图片渲染测试；共 166 个单测通过；冒烟通过。
+
 ## [v1.8.1] - 2027-01-02
 
 ### Changed

@@ -1209,8 +1209,7 @@ class PlanService:
             suffix += " (due reminder set)"
         return f"Task {task_id} added to {plan_id}: {title}{suffix}"
 
-    def _task_list(self, args, ctx, lang):
-        owner = self._owner(ctx)
+    def _task_list_frame(self, args, owner):
         now = self.now()
         view = args.get("view") or "open"
         plan_id = str(args.get("plan_id") or "").strip()
@@ -1242,8 +1241,24 @@ class PlanService:
             if ok:
                 items.append(task)
         items.sort(key=self._plan_sort_key)
-        lines = [f"任务（{len(items)}）" if lang == "zh" else f"Tasks ({len(items)})"]
         slice_items, page, total_pages = self._paginate(items, page)
+        return items, slice_items, page, total_pages
+
+    def _task_list(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        mode = self._display_mode(
+            args.get("mode"),
+            getattr(self.settings, "task_list_render_mode", "text"),
+        )
+        if mode == "image":
+            ctx["_task_list_image"] = {
+                "args": {k: v for k, v in args.items() if k != "mode"}
+            }
+        else:
+            ctx.pop("_task_list_image", None)
+        items, slice_items, page, total_pages = self._task_list_frame(args, owner)
+        now = self.now()
+        lines = [f"任务（{len(items)}）" if lang == "zh" else f"Tasks ({len(items)})"]
         if not slice_items:
             lines.append("（无）" if lang == "zh" else "(none)")
         else:
@@ -1448,18 +1463,22 @@ class PlanService:
                     nodes.append(node)
         return nodes
 
+    def _display_mode(self, requested, default):
+        mode = str(requested or default or "text").strip().lower()
+        if mode not in ("text", "image"):
+            mode = "text"
+        if mode == "image" and not getattr(self.settings, "image_render", True):
+            mode = "text"
+        return mode
+
     def _plan_tree(self, args, ctx, lang):
         owner = self._owner(ctx)
         now = self.now()
         zh = lang == "zh"
-        requested = str(
-            args.get("mode") or self.settings.tree_render_mode or "text"
-        ).strip().lower()
-        if requested not in ("text", "image"):
-            requested = "text"
-        if requested == "image" and not getattr(self.settings, "image_render", True):
-            requested = "text"
-        if requested == "image":
+        mode = self._display_mode(
+            args.get("mode"), getattr(self.settings, "tree_render_mode", "text")
+        )
+        if mode == "image":
             ctx["_plan_tree_image"] = True
         else:
             ctx.pop("_plan_tree_image", None)
@@ -1491,9 +1510,7 @@ class PlanService:
             walk(node, 0)
         return "\n".join(lines)
 
-    def _plan_reminders(self, args, ctx, lang):
-        owner = self._owner(ctx)
-        zh = lang == "zh"
+    def _reminder_list_items(self, owner):
         rems = [
             r for r in self.store.all_reminders().values()
             if str(r.get("owner_id")) == owner
@@ -1502,6 +1519,20 @@ class PlanService:
         rems.sort(
             key=lambda r: (float(r.get("fire_at_ts") or 0), str(r.get("id")))
         )
+        return rems
+
+    def _plan_reminders(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        mode = self._display_mode(
+            args.get("mode"),
+            getattr(self.settings, "reminder_list_render_mode", "text"),
+        )
+        if mode == "image":
+            ctx["_reminder_list_image"] = True
+        else:
+            ctx.pop("_reminder_list_image", None)
+        zh = lang == "zh"
+        rems = self._reminder_list_items(owner)
         lines = [
             f"提醒（{len(rems)}）" if zh else f"Reminders ({len(rems)})"
         ]

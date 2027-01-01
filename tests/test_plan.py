@@ -131,6 +131,17 @@ class KeywordParseTest(unittest.TestCase):
         self.assertEqual(parse_command("plan", "tree 文本")[1]["mode"], "text")
         with self.assertRaises(PlanError):
             parse_command("plan", "tree video")
+        self.assertEqual(parse_command("task", "list image")[1]["mode"], "image")
+        parsed = parse_command("task", "list all image")[1]
+        self.assertEqual(parsed["view"], "all")
+        self.assertEqual(parsed["mode"], "image")
+        self.assertEqual(parse_command("task", "列表 图片")[1]["mode"], "image")
+        self.assertEqual(
+            parse_command("plan", "reminders image")[1]["mode"], "image"
+        )
+        self.assertEqual(
+            parse_command("task", "remind list 图片")[1]["mode"], "image"
+        )
 
     def test_parse_temp_task_and_reminder_list(self):
         sub, args = parse_command("task", "add")
@@ -599,6 +610,27 @@ class SubPlanTest(BaseServiceTest):
         ctx = dict(self.ctx)
         self.service.handle("plan", "tree", ctx)
         self.assertFalse(ctx.get("_plan_tree_image"))
+
+    def test_task_and_reminder_list_mode_flags(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task", "add pl_000001 | title=背单词", self.ctx
+        )
+        ctx = dict(self.ctx)
+        self.service.handle("task", "list", ctx)
+        self.assertFalse(ctx.get("_task_list_image"))
+        ctx = dict(self.ctx)
+        self.service.handle("task", "list image", ctx)
+        self.assertTrue(ctx.get("_task_list_image"))
+        self.service.handle(
+            "task", "remind tk_000002 2027-02-01 09:00", self.ctx
+        )
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "reminders", ctx)
+        self.assertFalse(ctx.get("_reminder_list_image"))
+        ctx = dict(self.ctx)
+        self.service.handle("plan", "reminders image", ctx)
+        self.assertTrue(ctx.get("_reminder_list_image"))
 
     def test_default_plan_cannot_be_parent(self):
         reply = self.service.handle(

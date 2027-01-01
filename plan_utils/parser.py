@@ -169,6 +169,11 @@ def fields_to_args(namespace, fields, allowed=None):
             if view is None:
                 raise PlanError("invalid_view", value=value)
             args[key] = view
+        elif key == "mode":
+            mode = normalize_tree_mode(value)
+            if mode is None:
+                raise PlanError("invalid_mode", value=value)
+            args[key] = mode
         else:
             args[key] = value
     return args
@@ -204,7 +209,8 @@ def parse_command(namespace, text):
             sub = "unremind"
             rest = rparts[1] if len(rparts) > 1 else ""
         elif action in ("list", "列表", "查看", "清单"):
-            return "reminders", {}
+            sub = "reminders"
+            rest = rparts[1] if len(rparts) > 1 else ""
         else:
             sub = "remind"
     else:
@@ -214,10 +220,17 @@ def parse_command(namespace, text):
 
     if sub == "help":
         return "help", {}
-    if sub == "reminders":
-        return "reminders", {}
 
     head, fields = split_head_fields(rest)
+
+    if sub == "reminders":
+        args = fields_to_args(namespace, fields, {"mode"})
+        if head:
+            mode = normalize_tree_mode(head)
+            if mode is None:
+                raise PlanError("invalid_mode", value=head)
+            args["mode"] = mode
+        return sub, args
 
     if sub == "tree":
         args = fields_to_args(namespace, fields, {"mode"})
@@ -262,15 +275,24 @@ def parse_command(namespace, text):
         return sub, args
 
     if sub == "list":
-        allowed = {"view", "tags", "page"} if namespace == "plan" else {"plan_id", "view", "page"}
+        allowed = (
+            {"view", "tags", "page"} if namespace == "plan"
+            else {"plan_id", "view", "page", "mode"}
+        )
         args = fields_to_args(namespace, fields, allowed)
         if head:
-            if namespace == "task" and head.startswith("pl_"):
-                args["plan_id"] = head
-            else:
-                view = resolve_view(namespace, head)
+            for token in head.split():
+                if namespace == "task" and token.startswith("pl_"):
+                    args["plan_id"] = token
+                    continue
+                if namespace == "task":
+                    mode = normalize_tree_mode(token)
+                    if mode is not None:
+                        args["mode"] = mode
+                        continue
+                view = resolve_view(namespace, token)
                 if view is None:
-                    raise PlanError("invalid_view", value=head)
+                    raise PlanError("invalid_view", value=token)
                 args["view"] = view
         return sub, args
 

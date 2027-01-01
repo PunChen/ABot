@@ -88,8 +88,18 @@ class PlanImageTest(unittest.TestCase):
         default = PlanSettings.from_config({})
         self.assertTrue(default.image_render)
         self.assertEqual(default.tree_render_mode, "text")
-        configured = PlanSettings.from_config({"plan_tree_render_mode": "image"})
+        self.assertEqual(default.task_list_render_mode, "text")
+        self.assertEqual(default.reminder_list_render_mode, "text")
+        configured = PlanSettings.from_config(
+            {
+                "plan_tree_render_mode": "image",
+                "task_list_render_mode": "image",
+                "reminder_list_render_mode": "image",
+            }
+        )
         self.assertEqual(configured.tree_render_mode, "image")
+        self.assertEqual(configured.task_list_render_mode, "image")
+        self.assertEqual(configured.reminder_list_render_mode, "image")
         self.assertFalse(
             PlanSettings.from_config({"plan_image_render": False}).image_render
         )
@@ -117,22 +127,44 @@ class PlanImageTest(unittest.TestCase):
             image_ctx = dict(self.ctx)
             image_ctx["_plan_tree_image"] = True
             path = asyncio.run(
-                main.ABot._plan_tree_image_path(
+                main.ABot._image_result_path(
                     None, "计划树（2）\n[>] pl_000001 晓光计划", image_ctx
                 )
             )
             self.assertIsNotNone(path)
             self.assertTrue(os.path.isfile(path))
-            plain = asyncio.run(
-                main.ABot._plan_tree_image_path(
-                    None, "计划树（2）\n[>] pl_000001 晓光计划", self.ctx
+            self.assertIsNone(
+                asyncio.run(
+                    main.ABot._image_result_path(
+                        None, "计划树（2）\n[>] pl_000001 晓光计划", self.ctx
+                    )
                 )
             )
-            self.assertIsNone(plain)
-            plain = asyncio.run(
-                main.ABot._plan_tree_image_path(None, "普通回复", self.ctx)
+            self.assertIsNone(
+                asyncio.run(
+                    main.ABot._image_result_path(None, "普通回复", self.ctx)
+                )
             )
-            self.assertIsNone(plain)
+            task_ctx = dict(self.ctx)
+            task_text = self.service.handle("task", "list image", task_ctx)
+            self.assertTrue(task_text.startswith("任务（"))
+            task_path = asyncio.run(
+                main.ABot._image_result_path(None, task_text, task_ctx)
+            )
+            self.assertIsNotNone(task_path)
+            self.assertTrue(os.path.isfile(task_path))
+
+            self.service.handle(
+                "task", "remind tk_000004 2027-02-01 09:00", self.ctx
+            )
+            rem_ctx = dict(self.ctx)
+            rem_text = self.service.handle("plan", "reminders image", rem_ctx)
+            self.assertTrue(rem_text.startswith("提醒（"))
+            rem_path = asyncio.run(
+                main.ABot._image_result_path(None, rem_text, rem_ctx)
+            )
+            self.assertIsNotNone(rem_path)
+            self.assertTrue(os.path.isfile(rem_path))
         finally:
             main.bot = old_bot
 

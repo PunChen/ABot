@@ -67,7 +67,9 @@ class PlanRouter:
             "(and plan.edit args.parent_plan_id to move a plan). Never use the default plan "
             "pl_000000 as a parent. Use plan.tree to show the hierarchy. plan.tree defaults to "
             "copyable text; set args.mode=\"image\" only when the user explicitly asks for an "
-            "image/picture of the tree; otherwise omit mode.\n"
+            "image/picture of the tree; otherwise omit mode. Task lists and reminder lists "
+            "follow the same rule: copyable text by default; use mode=\"image\" only on an "
+            "explicit image request.\n"
             "- Reminders supervise tasks. When the user asks to be reminded about something "
             "(e.g. 'remind me in 1 minute to type' / '1分钟后提醒我打字'), do NOT ask which plan. "
             "Call plan.remind with args {time, title}, where title is the activity from the message "
@@ -286,8 +288,13 @@ class PlanRouter:
                 reply = self.service.handle_action(
                     action["command"], action["args"], ctx2, lang=lang
                 )
-                if ctx2.pop("_plan_tree_image", False):
-                    ctx["_plan_tree_image"] = True
+                for key in (
+                    "_plan_tree_image",
+                    "_task_list_image",
+                    "_reminder_list_image",
+                ):
+                    if key in ctx2:
+                        ctx[key] = ctx2.pop(key)
             except Exception as exc:
                 logger.error(f"plan router execute {action.get('command')} failed: {exc}")
                 reply = (
