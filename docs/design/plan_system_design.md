@@ -173,7 +173,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `id` | str | `pl_` + 6 位序号 |
 | `owner_id` | str | 创建者用户 ID；所有读写按此隔离 |
 | `session` | str | 创建时会话 ID，供提醒默认投递 |
-| `title` | str | 1–200 字符，去首尾空白 |
+| `title` | str | 1–200 字符，去首尾空白；**未提供时默认 `新计划`（中文）/ `New plan`（英文），不追问用户** |
 | `note` | str | 0–2000 字符 |
 | `status` | str | `active` \| `paused` \| `done` \| `cancelled` |
 | `priority` | int | 1–4，1 最高，默认 3；展示 `P1`–`P4` |
@@ -584,6 +584,8 @@ abot <text>
 | 用户计划摘要 | 当前用户计划（最多 N=20，未完成优先）：id、title、status、due_at、priority、任务进度 |
 | 用户任务摘要 | 当前用户近期/未完成任务（最多 N=20）：id、plan_id、title、status、due_at |
 | 用户消息 | 原始自然语言输入 |
+| 引用消息 | 引用回复的消息文本（来自消息链 `Reply` 组件）：`quoted_message` / `quoted_sender_name` |
+| 最近对话历史 | 同一会话（session+owner）最近几轮 user/assistant 文本，用于解析“这个计划/刚才那个”等指代 |
 | 语言偏好 | 期望回复语言（zh/en/auto） |
 
 - **仅传当前 owner 自己的数据**；不传他人数据、不传完整备注/历史；
@@ -614,6 +616,8 @@ abot <text>
 - `command` 必须是注册表中的命令名；`args` 必须符合该命令参数 schema；
 - `actions` 最多 `plan.llm.max_actions`（默认 5）个，按顺序执行；某个失败则停止并说明已成功/失败；
 - `confidence` 低于阈值（默认 0.6）或 `need_clarification=true` → 不执行任何 action，返回澄清问题；
+  - 但**不要为缺少可选字段（标题/截止/优先级/标签）追问**：创建类请求直接返回 action，缺标题由系统使用默认标题；
+  - 仅当目标对象本身存在歧义（如“那个计划”无法从引用/历史/上下文确定）才澄清，优先从引用消息、最近对话历史与当前计划/任务摘要中解析指代；
 - `language`：zh/en，用于回复；最终回复语言仍优先用户显式偏好。
 
 ### 8.5 命令清单与参数 schema（NL 可见）
@@ -701,6 +705,8 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `abot 先把周报计划暂停一下` | `plan.pause(id=pl_000001)` |
 | `abot 周六下午三点提醒我写周报` | `plan.remind(id=..., fire_at=... 15:00)` |
 | `abot 删除所有计划` | 拒绝（破坏性命令不在 NL allowlist）→ 提示用显式命令 |
+| `abot 创建一个计划` | `plan.add()`（无标题）→ 直接创建，标题默认 `新计划`，不追问 |
+| 引用一条计划消息后回复「这个计划完成了吗」 | 路由上下文含 `quoted_message`/`history`，解析出对应计划 ID |
 
 ### 8.10 测试（NL 路由）
 

@@ -201,9 +201,9 @@ def parse_command(namespace, text):
         if namespace == "plan":
             args = fields_to_args(namespace, fields, {"title", "due", "priority", "tags", "note"})
             if "title" not in args or not str(args["title"]).strip():
-                if not head:
-                    raise PlanError("usage", namespace=namespace, sub=sub)
-                args["title"] = head
+                # 标题缺省时由服务层使用默认标题，不要求用户补充
+                if head:
+                    args["title"] = head
         else:
             allowed = {"plan_id", "title", "due", "note"}
             args = fields_to_args(namespace, fields, allowed)

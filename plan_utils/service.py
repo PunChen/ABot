@@ -399,7 +399,9 @@ class PlanService:
     def _plan_add(self, args, ctx, lang):
         owner = self._owner(ctx)
         now = self.now()
-        title = self._check_title(str(args.get("title") or "").strip())
+        default_title = "新计划" if lang == "zh" else "New plan"
+        title = str(args.get("title") or "").strip() or default_title
+        title = self._check_title(title)
         note = self._check_note(str(args.get("note") or ""))
         priority = self._priority(args.get("priority"))
         tags = self._tags(args.get("tags"))

@@ -102,6 +102,8 @@ abot 这周五的周报写完了，进展顺利
 - 需要 AstrBot 已配置并启用**对话模型 Provider**；可在 ABot 插件配置中指定 `plan_llm_provider_id`（留空=使用当前会话默认模型）；
 - LLM 只做路由与参数抽取，不直接读写数据；`plan.del` / `task.del` / `plan.import` / `plan.export` 不能经自然语言执行（必须用关键字命令）；
 - 未配置 provider / 超时 / 非法 JSON 时自动回退到关键字解析或普通对话，不影响关键字命令；
+- 创建计划时**不会反复追问**：缺少标题会直接以默认标题（`新计划` / `New plan`）创建；缺少截止/优先级等可选信息也不追问，可之后再补；
+- 支持**引用回复**：引用一条消息后说“这个计划完成了吗 / 给它加个提醒”，路由会结合被引用消息和最近对话上下文解析指代；
 - 主要配置项：`plan_nl_enabled`、`plan_llm_enabled`、`plan_llm_provider_id`、`plan_llm_timeout_s`、`plan_llm_confidence_threshold`、`plan_reply_language` 等（详见 WebUI 插件配置说明）。
 
 ### 提醒

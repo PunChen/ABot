@@ -129,6 +129,13 @@ class KeywordParseTest(unittest.TestCase):
         with self.assertRaises(PlanError):
             parse_command("plan", "show")
 
+    def test_plan_add_without_title(self):
+        sub, args = parse_command("plan", "add")
+        self.assertEqual(sub, "add")
+        self.assertNotIn("title", args)
+        sub, args = parse_command("plan", "添加 | 截止=2027-01-10")
+        self.assertEqual(args.get("due"), "2027-01-10")
+
     def test_time_parsing(self):
         now = datetime(2027, 1, 1, 12, 0, tzinfo=TZ)
         self.assertEqual(parse_time("2027-01-10", TZ, now).strftime("%H:%M"), "23:59")
@@ -278,6 +285,20 @@ class PlanCrudTest(BaseServiceTest):
         self.assertEqual(plan["title"], "新标题")
         empty = self.service.handle("plan", "edit pl_000001", self.ctx)
         self.assertIn("没有要修改的字段", empty)
+
+    def test_plan_add_default_title(self):
+        reply = self.service.handle("plan", "add", self.ctx)
+        self.assertIn("已添加计划", reply)
+        self.assertIn("新计划", reply)
+        plan = list(self.store.all_plans().values())[0]
+        self.assertEqual(plan["title"], "新计划")
+
+    def test_plan_add_default_title_english(self):
+        self.service.handle("plan", "lang en", self.ctx)
+        reply = self.service.handle("plan", "add", self.ctx)
+        self.assertIn("Plan added", reply)
+        plan = list(self.store.all_plans().values())[0]
+        self.assertEqual(plan["title"], "New plan")
 
     def test_plan_state_machine(self):
         self.add_plan()
@@ -607,6 +628,39 @@ class RouterTest(BaseServiceTest):
         self.assertEqual(self.store.get_plan("pl_000001")["status"], "paused")
         self.assertEqual(len(self.store.all_tasks()), 1)
 
+    def test_nl_plan_add_missing_title_creates_default(self):
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "plan.add", "args": {}}],
+            }
+        )
+        router, _ = self.make_router([response])
+        reply = asyncio.run(router.handle_natural_language("创建一个计划", self.ctx))
+        self.assertIn("已添加计划", reply)
+        plans = list(self.store.all_plans().values())
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["title"], "新计划")
+
+    def test_nl_quoted_message_and_history_in_prompt(self):
+        provider = FakeProvider(['{"confidence": 0.9, "actions": []}'])
+        router = PlanRouter(self.service, self.settings, provider)
+        ctx = dict(
+            self.ctx,
+            quoted_text="计划 pl_000001：每日阅读，截止 2027-01-10",
+            quoted_sender_name="ABot",
+            history=[
+                {"role": "user", "text": "刚才那个计划是什么"},
+                {"role": "assistant", "text": "你有计划 pl_000001"},
+            ],
+        )
+        reply = asyncio.run(router.handle_natural_language("这个计划完成了吗", ctx))
+        self.assertIsNone(reply)
+        prompt = provider.calls[0]["prompt"]
+        self.assertIn("每日阅读", prompt)
+        self.assertIn("刚才那个计划是什么", prompt)
+        self.assertIn("quoted_message", prompt)
+
     def test_nl_provider_timeout_fallback(self):
         provider = SlowProvider()
         settings = PlanSettings.from_config(
@@ -770,6 +824,7 @@ class MainIntegrationTest(unittest.TestCase):
         main.bot = None
         main.plugin_config = None
         main.plugin_context = None
+        main._dialog_history.clear()
         database.base_dir = self.tmp
         plan_store.DEFAULT_FILE = os.path.join(self.tmp, "plans.json")
 
@@ -826,6 +881,45 @@ class MainIntegrationTest(unittest.TestCase):
         )
         self.assertIn("已添加计划", reply)
         self.assertIn("pl_000001", self.main.bot.plan_service.store.all_plans())
+
+    def test_quote_context_extracted_into_ctx(self):
+        import astrbot.api.message_components as Comp
+
+        class FakeMessageObj:
+            def __init__(self):
+                self.message = [
+                    Comp.Reply(
+                        sender_id="10001",
+                        sender_nickname="ABot",
+                        message_str="计划 pl_000001：每日阅读",
+                    )
+                ]
+                self.raw_message = None
+
+        class FakeEvent:
+            message_str = "这个计划完成了吗"
+            unified_msg_origin = "aiocqhttp:FriendMessage:1782436063"
+            message_obj = FakeMessageObj()
+
+            def get_sender_id(self):
+                return "1782436063"
+
+            def get_group_id(self):
+                return ""
+
+            def is_private_chat(self):
+                return True
+
+        ctx = self.main._event_ctx(FakeEvent())
+        self.assertIn("每日阅读", ctx["quoted_text"])
+        self.assertEqual(ctx["quoted_sender_name"], "ABot")
+
+    def test_dialog_history_recorded(self):
+        ctx = {"owner_id": "u1", "session": "s1", "is_private": True}
+        asyncio.run(self.main.handle_message("hello", ctx))
+        history = self.main._get_history("s1::u1")
+        self.assertTrue(any(e["role"] == "user" and "hello" in e["text"] for e in history))
+        self.assertTrue(any(e["role"] == "assistant" for e in history))
 
 
 if __name__ == "__main__":

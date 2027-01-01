@@ -148,7 +148,7 @@ COMMANDS = {
     ("plan", "add"): {
         "aliases": ["添加", "新增", "新建"],
         "args": {
-            "title": {"type": "string", "required": True},
+            "title": {"type": "string"},
             "due": {"type": "string"},
             "priority": {"type": "integer", "enum": [1, 2, 3, 4]},
             "tags": {"type": "array", "items": {"type": "string"}},
@@ -156,8 +156,8 @@ COMMANDS = {
         },
         "desc_zh": "创建整体计划",
         "desc_en": "Create an overall plan",
-        "usage_zh": "add <标题> [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
-        "usage_en": "add <title> [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
+        "usage_zh": "add [标题] [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
+        "usage_en": "add [title] [| due=YYYY-MM-DD[ HH:MM] | prio=1-4 | tag=... | note=...]",
     },
     ("plan", "list"): {
         "aliases": ["列表"],

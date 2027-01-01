@@ -26,6 +26,9 @@ bot = None
 plugin_config = None
 plugin_context = None
 _scheduler = None
+# 每个会话（session + owner）最近几轮对话，供自然语言路由理解“这个/刚才”等指代
+_dialog_history = {}
+MAX_HISTORY_ENTRIES = 8
 
 # 语音回复朗读上限(字符), 防止整段列表/帮助被朗读导致长时间阻塞
 TTS_MAX_CHARS = 200
@@ -108,12 +111,16 @@ def process_event(text, ctx=None):
 
 async def handle_message(text, ctx=None):
     """异步入口：关键字命令走同步分发；否则 TALK 模式下尝试 LLM 自然语言路由。"""
-    ctx = ctx or {}
+    ctx = dict(ctx or {})
     text = (text or "").strip()
     if not text:
         return HELP_TEXT
+    history_key = _history_key(ctx)
+    if history_key:
+        ctx.setdefault("history", _get_history(history_key))
     current = _ensure_bot()
     cmd, _args = Command.match(text)
+    reply = None
     if cmd is None:
         try:
             routed = await current.route_natural_language(text, ctx)
@@ -121,8 +128,33 @@ async def handle_message(text, ctx=None):
             logger.warning(f"natural language routing failed: {exc}")
             routed = None
         if routed is not None:
-            return routed
-    return await asyncio.to_thread(process_event, text, ctx)
+            reply = routed
+    if reply is None:
+        reply = await asyncio.to_thread(process_event, text, ctx)
+    if history_key and reply:
+        _remember_exchange(history_key, text, reply)
+    return reply
+
+
+def _history_key(ctx):
+    session = str((ctx or {}).get("session") or "")
+    if not session:
+        return ""
+    owner = str((ctx or {}).get("owner_id") or "")
+    return f"{session}::{owner}"
+
+
+def _get_history(key):
+    return list(_dialog_history.get(key, []))
+
+
+def _remember_exchange(key, user_text, reply):
+    if not key or not reply:
+        return
+    entries = _dialog_history.setdefault(key, [])
+    entries.append({"role": "user", "text": str(user_text)})
+    entries.append({"role": "assistant", "text": str(reply)})
+    del entries[:-MAX_HISTORY_ENTRIES]
 
 
 # ---------- 语音消息辅助 ----------
@@ -186,14 +218,37 @@ def _extract_voice_source(event):
     return None
 
 
+def _extract_reply_context(event):
+    """提取引用回复的消息内容，供自然语言路由理解“这个/刚才”的指代。"""
+    reply_cls = getattr(Comp, "Reply", None)
+    if reply_cls is None:
+        return {}
+    try:
+        for seg in (event.message_obj.message or []):
+            if isinstance(seg, reply_cls):
+                return {
+                    "quoted_text": str(getattr(seg, "message_str", "") or ""),
+                    "quoted_sender_name": str(getattr(seg, "sender_nickname", "") or ""),
+                    "quoted_sender_id": str(getattr(seg, "sender_id", "") or ""),
+                }
+    except Exception:
+        pass
+    return {}
+
+
 def _event_ctx(event):
-    return {
+    ctx = {
         "owner_id": str(event.get_sender_id()),
         "session": event.unified_msg_origin,
         "is_private": _is_private_chat(event),
         "group_id": str(event.get_group_id() or ""),
         "enforce_whitelist": True,
     }
+    try:
+        ctx.update(_extract_reply_context(event))
+    except Exception:
+        pass
+    return ctx
 
 
 class ABot(Star):

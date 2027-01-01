@@ -132,9 +132,27 @@ def install_fake_astrbot():
             self.file = file
             self.url = url
 
+    class Reply(_BaseComponent):
+        def __init__(
+            self,
+            id=None,
+            chain=None,
+            sender_id=0,
+            sender_nickname="",
+            message_str="",
+            time=0,
+        ):
+            self.id = id
+            self.chain = chain or []
+            self.sender_id = sender_id
+            self.sender_nickname = sender_nickname
+            self.message_str = message_str
+            self.time = time
+
     comp_mod.Plain = Plain
     comp_mod.Record = Record
     comp_mod.Image = Image
+    comp_mod.Reply = Reply
 
     astrbot.api = api
     api.event = event_mod
