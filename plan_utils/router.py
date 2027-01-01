@@ -52,7 +52,11 @@ class PlanRouter:
             "When the user states any of these, put them into plan.add/plan.edit args using these keys; "
             "omit missing ones (do not ask for them). No formal/informal flag exists.\n"
             "- Tasks have what (goal) and how (process); when the user states them, put them into "
-            "task.add/task.edit args. who defaults to the creator.\n"
+            "task.add/task.edit args. who defaults to the creator. If the user asks to create a "
+            "temporary task without naming a plan, omit plan_id — the system puts it in the hidden "
+            "default plan (pl_000000); do not ask which plan.\n"
+            "- The default plan (pl_000000) is hidden from plan list and cannot be edited/deleted. "
+            "Its temporary tasks/reminders are still visible in task list/show and plan.reminders.\n"
             "- Reminders supervise tasks. When the user asks to be reminded about something "
             "(e.g. 'remind me in 1 minute to type' / '1分钟后提醒我打字'), do NOT ask which plan. "
             "Call plan.remind with args {time, title}, where title is the activity from the message "
@@ -84,6 +88,7 @@ class PlanRouter:
         plans = [
             p for p in self.service.store.all_plans().values()
             if str(p.get("owner_id")) == owner
+            and not self.service._is_default_plan(p)
         ]
         plans.sort(key=lambda p: (0 if p.get("status") in ("active", "paused") else 1, str(p.get("due_at") or "")))
         tasks = [

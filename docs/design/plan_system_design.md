@@ -74,8 +74,8 @@ flowchart LR
 
 | 术语 | 定义 |
 |---|---|
-| **计划（plan）** | **整体计划/目标**（如“每周写周报”“雅思备考”），ID 前缀 `pl_`；内容按 **5W+1H** 结构化存储（why 为什么 / what 做什么 / who 谁做 / when 何时 / where 何地 / how 如何），不区分正式与非正式计划 |
-| **任务（task）** | **计划每一次的实际执行**（如“本周一写周报”“12 月第 1 次模拟考”），ID 前缀 `tk_`；必须属于某个计划；通过 `what`（目标）与 `how`（过程）描述本次执行 |
+| **计划（plan）** | **整体计划/目标**（如“每周写周报”“雅思备考”），ID 前缀 `pl_`；内容按 **5W+1H** 结构化存储（why 为什么 / what 做什么 / who 谁做 / when 何时 / where 何地 / how 如何），不区分正式与非正式计划；另有一个唯一的隐藏默认计划 `pl_000000`（见下） |
+| **任务（task）** | **计划每一次的实际执行**（如“本周一写周报”“12 月第 1 次模拟考”），ID 前缀 `tk_`；必须属于某个计划（未指定时归入默认计划 `pl_000000`，即临时任务）；通过 `what`（目标）与 `how`（过程）描述本次执行 |
 | reminder（提醒） | **任务执行的监督方式**（也可用于计划到期与通知任意人员）：手动提醒挂任务（无目标时在默认计划下建任务），计划/任务的 `due` 自动提醒分别挂计划/任务；ID 前缀 `rm_`；提醒对象默认创建者；旧数据的计划级提醒仍可兼容读取/调度 |
 | owner | 创建者用户 ID（私聊/群聊均为 `event.get_sender_id()`）；也是 `who` 与提醒对象的默认值 |
 | session | 默认投递会话（`event.unified_msg_origin`） |
@@ -88,13 +88,16 @@ flowchart LR
 Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
    │                                         ▲
    └────────────────1:N───────────────────────┘
-   （“默认计划” is_default=true：无目标提醒自动在此创建任务）
+   （“默认计划”固定 ID `pl_000000`，is_default=true，隐藏/只读：临时任务与临时提醒都在此）
 ```
 
-- **任务不允许脱离计划独立存在**：`task add` 必须给出 `<plan_id>`；
+- **默认计划规则**：全局只有一个默认计划 `pl_000000`（标题 `默认计划`）；不可编辑、不可删除、不可暂停/完成/取消/重开；默认不在 `plan list` 中展示，但可用 `plan show pl_000000`、`task list/show`、`plan reminders` 查看；
+- **任务不允许脱离计划独立存在**：`task add` 指定 `<plan_id>` 时归入该计划；**未给 `plan_id` 时自动归入默认计划 `pl_000000`**（临时任务，默认标题 `临时任务`）；
 - **计划内容以 5W+1H 存储**：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不设正式/非正式标志；
 - **任务描述目标与过程**：`what`（本次目标）、`how`（过程/方法）、`who`（执行人，默认创建者）；
-- **提醒是任务的执行监督**：手动新提醒挂到任务；没有指定目标时，在用户的**默认计划**（`title=默认计划`，`is_default=true`）下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
+- **提醒是任务的执行监督**：手动新提醒挂到任务；没有指定目标时，在默认计划 `pl_000000` 下创建任务并关联提醒；不追问“挂到哪个计划”；提醒对象默认创建者，也支持指定其他用户/群；
+- **查看提醒**：`plan reminders` / `task reminders`（别名 `提醒列表`/`查看提醒`/`remind list`）列出当前用户非 cancelled 提醒（包含默认计划下的临时提醒）；
+- **升级兼容**：旧版本按 owner 生成的默认计划（`is_default=true`、非 `pl_000000`）在启动时迁移/合并到 `pl_000000`（任务与提醒引用一并重映射）；默认计划在导出/导入时保留但不可被导入修改；
 - **到期自动提醒**：计划/任务设置或修改 `due_at` 时会自动同步一条 `auto=true` 的一次性到期提醒（收件人默认创建者）；计划到期提醒目标为计划、任务到期提醒目标为任务；修改 `due_at` 自动改期，清除 `due_at`/完成/取消自动取消，重开恢复未来时间的提醒；调度器启动时对历史数据幂等补建；
 - 计划删除 → 其全部任务与提醒级联删除；任务删除 → 其提醒级联删除；
 - 计划完成/取消 → 该计划及其任务的所有待触发提醒自动置 `cancelled`；任务保持原状态供查看。
@@ -193,7 +196,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | `when` | str | **When**：何时做（文字描述，如“每周五上午”）；机器可排序的截止时间仍用 `due_at` |
 | `where` | str | **Where**：何地做/场景；缺省 `""` |
 | `how` | str | **How**：实现途径/方法；缺省 `""` |
-| `is_default` | bool | 是否为该用户的“默认计划”（无目标提醒自动在此创建任务）；缺省 `false`；不区分正式/非正式计划 |
+| `is_default` | bool | 是否为唯一默认计划；默认计划固定 `id=pl_000000`、`title=默认计划`；缺省 `false`；不区分正式/非正式计划；不可编辑/删除/变更状态，默认不显示在 plan list |
 | `status` | str | `active` \| `paused` \| `done` \| `cancelled` |
 | `priority` | int | 1–4，1 最高，默认 3；展示 `P1`–`P4` |
 | `tags` | list[str] | ≤10 个，每个 ≤32 字符，小写、去 `#`、去重 |
@@ -229,7 +232,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | str | `tk_` + 6 位序号 |
-| `plan_id` | str | **必填**，所属计划的 ID（同 owner、存在）；任务不独立存在 |
+| `plan_id` | str | 所属计划的 ID（同 owner 或默认计划 `pl_000000`）；`task add` 未提供时自动归入默认计划（临时任务），任务不独立存在 |
 | `owner_id` / `session` | str | 同计划；用于隔离与提醒投递 |
 | `title` | str | 1–200 字符；未提供时默认 `"{计划标题} · 第 N 次执行"`（N 为该计划已有任务数+1） |
 | `note` | str | 0–2000 字符；执行记录/结果 |
@@ -290,7 +293,7 @@ Plan(pl_*) ──1:N──▶ Task(tk_*) ──1:N──▶ Reminder(rm_*)
 
 - 每个目标（计划或任务）最多 5 条提醒；
 - 计划/任务 `due_at` 自动维护一条 `auto=true` 到期提醒（一次性，收件人默认创建者）；手动提醒与该自动提醒共用每目标上限；若目标已有同一时间的待触发手动提醒，则跳过自动提醒以避免重复；
-- 无目标提醒默认在“默认计划”（`is_default=true`）下创建任务并关联提醒；不追问计划；
+- 无目标提醒默认在“默认计划” `pl_000000`（`is_default=true`）下创建任务并关联提醒；不追问计划；
 - 提醒对象默认创建者；指定 `notify=` 时替换默认对象（支持用户 ID、`group:<群号>`、完整会话字符串）；
 - monthly 规则：按创建日期的“日”顺延；目标月无该日则取月末；
 - 任务完成/取消，或所属计划完成/取消时，其待触发提醒置 `cancelled`；重开时未来时间的自动到期提醒会恢复。
@@ -416,7 +419,7 @@ class PlanStore:
 
 | 英文 | 中文别名 | 功能 |
 |---|---|---|
-| add | 添加 / 新增 / 新建 | 为计划创建一次执行任务（必须带 `<plan_id>`） |
+| add | 添加 / 新增 / 新建 | 添加一次执行任务（可省略 `<plan_id>`；省略时归入默认计划 `pl_000000`） |
 | list | 列表 | 列出任务（可按计划/视图筛选） |
 | show | 详情 / 显示 | 查看任务详情 |
 | start | 开始 | todo → in_progress |
@@ -488,6 +491,8 @@ abot plan add 每周写周报 | why=同步团队进展 | what=每周五前提交
 abot 计划 添加 每周写周报 | 为什么=同步团队进展 | 做什么=每周五前提交周报 | 如何=周四收集周五初稿 | 截止=2026-12-31
 abot task add pl_000001 | title=第 1 周：写周报 | what=提交第 1 周周报 | how=收集→初稿→提交 | due=2026-12-12 18:00
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
+abot task add 临时任务 | 目标=买牛奶
+abot plan reminders
 abot plan remind tk_000002 2026-12-12 17:00 | every=none
 abot 计划 提醒 pl_000001 2026-12-11 09:00 | 周期=每周
 abot plan remind | time=+1m | title=打字
@@ -500,7 +505,7 @@ abot 计划 语言 中文
 - 5W+1H 字段：`why`（为什么）、`what`（做什么/目标）、`who`（谁，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；中英键名均可（如 `who=` / `谁=`、`what=` / `目标=`、`how=` / `过程=`）；
 - 任务字段：`what`（目标）、`how`（过程）、`who`（执行人，默认创建者）；`who` 可逗号分隔多个；
 - **设置/修改 `due` 会自动创建/更新到期提醒**（收件人默认创建者），清除 `due` 自动取消；列表用 `⏰ N` 显示待触发提醒数；
-- 任务必须带 `<plan_id>`（第一参数）；标题缺省为 `"{计划标题} · 第 N 次执行"`；
+- `task add` 可省略 `<plan_id>`：未指定时归入默认计划 `pl_000000`（临时任务，默认标题 `临时任务`）；默认计划不出现在 `plan list`，不可编辑/删除/变更状态；任务/提醒可通过 `task list/show`、`plan reminders` 查看；
 - 校验失败给出明确原因，不静默纠正。
 
 ### 7.4 回复语言
@@ -574,7 +579,7 @@ abot 计划 取消提醒 <目标ID>
 ```
 
 - 带 `<目标ID>`：`pl_*` 时选用/创建其下任务并挂提醒；`tk_*` 时直接挂到该任务（旧计划级提醒兼容读取/调度，手动新提醒一律 task 级；计划 `due` 自动提醒为 plan 级）；
-- 不带目标：在用户的“默认计划”（`is_default=true`，无则创建）下**创建任务**并关联提醒；不追问“挂到哪个计划”、不猜现有计划；
+- 不带目标：在默认计划 `pl_000000` 下**创建任务**并关联提醒；不追问“挂到哪个计划”、不猜现有计划；
 - 提醒对象默认创建者：`recipients=[owner_id]`；指定 `notify=<qq>` / `notify=group:<群号>` / 完整会话字符串时替换默认对象；投递会话由当前平台前缀解析（如 `aiocqhttp:FriendMessage:<qq>` / `aiocqhttp:GroupMessage:<群号>`）；
 - `task remind` / `任务 提醒` 与 `plan remind` 等价；
 - 计划/任务的 `due` 自动维护 `auto=true` 到期提醒；手动 `remind` 不会重复创建同一时间提醒（LLM 也不应重复调用）；
@@ -592,8 +597,8 @@ abot 计划 取消提醒 <目标ID>
 
 | 命名空间 | 子命令（英文） | 子命令（中文） |
 |---|---|---|
-| plan / 计划 | add, list, show, edit, del/delete, pause, resume, done, cancel, reopen, remind, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
-| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, del/delete, remind, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 删除, 提醒, 取消提醒/关闭提醒, 帮助 |
+| plan / 计划 | add, list, show, edit, del/delete, pause, resume, done, cancel, reopen, remind, reminders, unremind/remind off, export, import, review, lang, help | 添加/新增/新建, 列表, 详情/显示, 编辑/修改, 删除, 暂停, 继续/恢复, 完成, 取消, 重开/重新打开, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 导出, 导入, 复盘/总结, 语言, 帮助 |
+| task / 任务 | add, list, show, start, block, unblock, done, cancel, reopen, edit, del/delete, remind, reminders, unremind/remind off, help | 添加/新增/新建, 列表, 详情/显示, 开始, 阻塞, 解除阻塞, 完成, 取消, 重开/重新打开, 编辑/修改, 删除, 提醒, 提醒列表/查看提醒, 取消提醒/关闭提醒, 帮助 |
 
 ---
 
@@ -683,13 +688,14 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `plan.edit` | 修改计划 | id, title?/why?/what?/who?/when?/where?/how?/note?/due?/prio?/tag? |
 | `plan.pause` / `plan.resume` | 暂停/恢复 | id |
 | `plan.done` / `plan.cancel` / `plan.reopen` | 计划状态 | id |
-| `task.add` | 为计划添加执行任务 | plan_id, title?, what?, how?, who?, due?, note? |
+| `task.add` | 添加执行任务；未给 `plan_id` 时放入默认计划 `pl_000000`（临时任务） | plan_id?, title?, what?, how?, who?, due?, note? |
 | `task.list` | 列出任务 | plan_id?/view?/page? |
 | `task.show` | 任务详情 | id |
 | `task.start` / `task.block` / `task.unblock` | 任务状态 | id, reason? |
 | `task.done` / `task.cancel` / `task.reopen` | 任务状态 | id, note? |
 | `task.edit` | 修改任务 | id, title?/what?/how?/who?/note?/due? |
-| `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
+| `plan.remind` / `plan.unremind` | 任务提醒（监督执行；无目标时自动在默认计划 `pl_000000` 创建任务；提醒对象默认创建者） | id?, time, title?, plan_id?, notify?/recipients?, repeat?, until?, reminder_id? |
+| `plan.reminders` / `task.reminders` | 查看当前用户的提醒（含默认计划下的临时提醒） | 无 |
 | `plan.review` | 复盘统计 | view? |
 | `plan.lang` | 设置语言 | lang |
 
@@ -758,6 +764,8 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 | `abot 帮我建一个每周写周报的计划，截止到 12 月底` | `plan.add(title=每周写周报, due=2026-12-31)`；自动生成 plan 级到期提醒 |
 | `abot 建个计划：为什么=升职，做什么=学好英语，谁=我，何时=每晚，何地=家，如何=背单词` | `plan.add(title=…, why=升职, what=学好英语, when=每晚, where=家, how=背单词)`；`who` 省略→默认创建者 |
 | `abot 在周报计划里加一个任务，这周五写初稿` | `task.add(plan_id=pl_000001, title=写初稿, due=2026-12-12)` |
+| `abot 加个临时任务：买牛奶` | `task.add(title=买牛奶)`（无 plan_id）→ 自动归入默认计划 `pl_000000`，不追问哪个计划 |
+| `abot 查看提醒` | `plan.reminders()` → 当前用户所有未取消提醒（含默认计划临时提醒） |
 | `abot 我有哪些任务逾期了` | `task.list(view=overdue)` |
 | `abot 这周五的周报写完了，进展顺利` | `task.done(id=tk_000002, note=进展顺利)` |
 | `abot 先把周报计划暂停一下` | `plan.pause(id=pl_000001)` |
@@ -823,7 +831,7 @@ NL 路由可见命令（默认 allowlist；`plan.del`/`task.del`/`plan.import`/`
 - `plan del`：删除该计划 + 其全部任务 + 其全部提醒；返回删除统计；
 - `task del`：删除该任务 + 其提醒；返回删除提醒数；
 - `edit`：plan 可改 title/note/due/priority/tags；task 可改 title/note/due；均校验长度与时间格式；
-- `task add` 校验：plan 存在、同 owner、plan 状态为 active/paused（done/cancelled 不允许新增任务，提示）。
+- `task add` 校验：plan 存在（或未给 plan 时使用默认计划 `pl_000000`）、同 owner 或默认计划、plan 状态为 active/paused（done/cancelled 不允许新增任务，提示）；
 
 ---
 
@@ -1120,6 +1128,8 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 - [ ] 中英文关键词均可完成添加/查询/状态变更（如 `abot 计划 添加` 与 `abot plan add` 等价）；
 - [ ] 回复语言支持中文与英文（auto 检测 + 显式设置）；
 - [ ] 计划与任务两级模型：任务必须属于计划，计划进度=已完成/应执行；
+- [ ] 全局只有一个默认计划 `pl_000000`（标题 `默认计划`）：不可编辑/删除/变更状态、不出现在 plan list；任务/提醒列表可查看其内容；
+- [ ] 任务不写 `plan_id` 时进入默认计划（临时任务，默认标题 `临时任务`）；
 - [ ] 计划按 5W+1H 存储（why/what/who/when/where/how），`who` 默认创建者；不区分正式/非正式计划；
 - [ ] 任务具备 what（目标）/how（过程）/who（默认创建者）；
 - [ ] 计划/任务全部状态命令可用，非法转换被拒绝；
@@ -1132,7 +1142,8 @@ abot 我有哪些任务逾期了 | （mock 返回 task.list overdue）
 
 - [ ] 设置一次性/周期提醒，到点由 AstrBot 主动推送（在扫描周期内）；
 - [ ] 计划/任务设置 `due` 自动生成到期提醒，改期/清除/完成/取消/重开行为正确；列表/详情显示提醒数量；
-- [ ] 提醒挂任务；无目标提醒自动在默认计划（`is_default=true`）创建任务并关联；提醒对象默认创建者，可指定其他用户/群；`until` 到期停止；
+- [ ] 提醒挂任务；无目标提醒自动在默认计划 `pl_000000` 创建任务并关联；提醒对象默认创建者，可指定其他用户/群；`until` 到期停止；
+- [ ] `plan reminders` / `task reminders` 可查看当前用户提醒（含默认计划临时提醒）；
 - [ ] 计划/任务完成或取消后提醒自动取消不发送；
 - [ ] 重启后不丢提醒、不重复发送；
 - [ ] 错过宽限、发送失败重试上限行为符合 10.4；

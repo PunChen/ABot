@@ -21,6 +21,8 @@ from .commands import (
     validate_args,
 )
 from .constants import (
+    DEFAULT_PLAN_ID,
+    DEFAULT_PLAN_TITLE,
     PLAN_STATUSES,
     PLAN_TRANSITIONS,
     SCHEMA_VERSION,
@@ -71,6 +73,10 @@ class PlanService:
         self.settings = settings if settings is not None else PlanSettings.from_config(None)
         self.tz = self.settings.get_tz()
         self._now_fn = now_fn
+        try:
+            self._migrate_default_plan()
+        except Exception as exc:
+            logger.warning(f"migrate default plan failed: {exc}")
 
     # ---------- time / language / access ----------
 
@@ -170,6 +176,8 @@ class PlanService:
         if namespace == "plan":
             if sub in ("add", "list", "show", "edit", "del", "export", "import", "review", "lang", "help"):
                 return getattr(self, f"_plan_{sub}")(args, ctx, lang)
+            if sub == "reminders":
+                return self._plan_reminders(args, ctx, lang)
             if sub == "remind":
                 return self._remind_add(args, ctx, lang)
             if sub == "unremind":
@@ -179,6 +187,8 @@ class PlanService:
         elif namespace == "task":
             if sub in ("add", "list", "show", "edit", "del", "help"):
                 return getattr(self, f"_task_{sub}")(args, ctx, lang)
+            if sub == "reminders":
+                return self._plan_reminders(args, ctx, lang)
             if sub == "remind":
                 return self._remind_add(args, ctx, lang)
             if sub == "unremind":
@@ -240,6 +250,7 @@ class PlanService:
             "invalid_args": ("参数无效：{arg}", "Invalid argument: {arg}"),
             "unknown_command": ("未知命令：{command}", "Unknown command: {command}"),
             "invalid_recipient": ("通知对象无效：{value}", "Invalid recipient: {value}"),
+            "default_plan_locked": ("默认计划不可修改或删除", "The default plan cannot be modified or deleted"),
         }
         if code == "invalid_transition":
             params = dict(p)
@@ -348,9 +359,11 @@ class PlanService:
     def _is_overdue(self, item, open_statuses, now):
         return self._overdue_days(item, open_statuses, now) > 0
 
-    def _plan_progress(self, plan_id):
+    def _plan_progress(self, plan_id, owner=None):
         tasks = [
-            t for t in self.store.all_tasks().values() if t.get("plan_id") == plan_id
+            t for t in self.store.all_tasks().values()
+            if t.get("plan_id") == plan_id
+            and (owner is None or str(t.get("owner_id")) == owner)
         ]
         total = len([t for t in tasks if t.get("status") != "cancelled"])
         if total == 0:
@@ -414,7 +427,11 @@ class PlanService:
 
     def _owned_plan(self, plan_id, owner):
         plan = self.store.get_plan(str(plan_id or ""))
-        if not plan or str(plan.get("owner_id")) != owner:
+        if not plan:
+            raise PlanError("not_found", id=str(plan_id or ""))
+        if self._is_default_plan(plan):
+            return plan
+        if str(plan.get("owner_id")) != owner:
             raise PlanError("not_found", id=str(plan_id or ""))
         return plan
 
@@ -502,6 +519,9 @@ class PlanService:
         for plan in self.store.all_plans().values():
             if str(plan.get("owner_id")) != owner:
                 continue
+            if self._is_default_plan(plan):
+                # 默认计划仅在任务/提醒视图中体现，计划列表默认隐藏
+                continue
             status = plan.get("status")
             if view == "all":
                 ok = True
@@ -588,6 +608,7 @@ class PlanService:
         owner = self._owner(ctx)
         now = self.now()
         plan = self._owned_plan(args.get("id"), owner)
+        is_default = self._is_default_plan(plan)
         zh = lang == "zh"
         lines = [
             f"计划 {plan['id']}" if zh else f"Plan {plan['id']}",
@@ -615,18 +636,23 @@ class PlanService:
                 lines.append(f"{zh_label}：{value}" if zh else f"{en_label}: {value}")
         if plan.get("note"):
             lines.append(("备注：" if zh else "Note: ") + str(plan["note"]))
-        progress = self._plan_progress(plan["id"])
+        task_list = self._tasks_of_plan(plan["id"])
+        if is_default:
+            task_list = [t for t in task_list if str(t.get("owner_id")) == owner]
+        progress = self._plan_progress(
+            plan["id"], owner if is_default else None
+        )
         if progress:
             lines.append(("进度：" if zh else "Progress: ") + progress)
         total_reminders = self._scheduled_reminder_count(
-            [plan["id"]] + [t["id"] for t in self._tasks_of_plan(plan["id"])]
+            [plan["id"]] + [t["id"] for t in task_list]
         )
         if total_reminders:
             lines.append(
                 ("待触发提醒：" if zh else "Scheduled reminders: ")
                 + str(total_reminders)
             )
-        tasks = sorted(self._tasks_of_plan(plan["id"]), key=self._plan_sort_key)
+        tasks = sorted(task_list, key=self._plan_sort_key)
         lines.append((f"任务（{len(tasks)}）：" if zh else f"Tasks ({len(tasks)}):"))
         if not tasks:
             lines.append(("（无）" if zh else "(none)"))
@@ -635,6 +661,7 @@ class PlanService:
         reminders = [
             r for r in self.store.all_reminders().values()
             if r.get("target_id") == plan["id"] and r.get("state") != "cancelled"
+            and (not is_default or str(r.get("owner_id")) == owner)
         ]
         if reminders:
             lines.append((f"提醒（{len(reminders)}）：" if zh else f"Reminders ({len(reminders)}):"))
@@ -645,6 +672,8 @@ class PlanService:
     def _plan_edit(self, args, ctx, lang):
         owner = self._owner(ctx)
         plan = self._owned_plan(args.get("id"), owner)
+        if self._is_default_plan(plan):
+            raise PlanError("default_plan_locked")
         changed = []
         with self.store.lock:
             self.store.ensure_writable()
@@ -682,6 +711,8 @@ class PlanService:
     def _plan_del(self, args, ctx, lang):
         owner = self._owner(ctx)
         plan = self._owned_plan(args.get("id"), owner)
+        if self._is_default_plan(plan):
+            raise PlanError("default_plan_locked")
         task_ids = [t["id"] for t in self._tasks_of_plan(plan["id"])]
         reminders = [
             r for r in self.store.all_reminders().values()
@@ -702,6 +733,8 @@ class PlanService:
     def _plan_transition(self, action, args, ctx, lang):
         owner = self._owner(ctx)
         plan = self._owned_plan(args.get("id"), owner)
+        if self._is_default_plan(plan):
+            raise PlanError("default_plan_locked")
         table = PLAN_TRANSITIONS.get(plan.get("status"), {})
         if action not in table:
             raise PlanError("invalid_transition", **{"from": plan.get("status"), "action": action})
@@ -744,7 +777,10 @@ class PlanService:
         view = args.get("view") or "today"
         if view not in ("today", "week"):
             raise PlanError("invalid_view", value=view)
-        plans = [p for p in self.store.all_plans().values() if str(p.get("owner_id")) == owner]
+        plans = [
+            p for p in self.store.all_plans().values()
+            if str(p.get("owner_id")) == owner and not self._is_default_plan(p)
+        ]
         tasks = [t for t in self.store.all_tasks().values() if str(t.get("owner_id")) == owner]
         plan_counts = {s: 0 for s in PLAN_STATUSES}
         for p in plans:
@@ -820,7 +856,13 @@ class PlanService:
     def _plan_export(self, args, ctx, lang):
         owner = self._owner(ctx)
         data = {"schema_version": SCHEMA_VERSION, "plans": {}, "tasks": {}, "reminders": {}}
+        default_plan = self.store.get_plan(DEFAULT_PLAN_ID)
+        if default_plan is not None:
+            # 默认计划随导出一起提供，保证临时任务/提醒的 plan_id 可还原
+            data["plans"][DEFAULT_PLAN_ID] = default_plan
         for pid, plan in self.store.all_plans().items():
+            if self._is_default_plan(plan):
+                continue
             if str(plan.get("owner_id")) == owner:
                 data["plans"][pid] = plan
         task_ids = set()
@@ -870,6 +912,11 @@ class PlanService:
             plan_map = {}
             for old_id, src in plans_in.items():
                 old_id = str(src.get("id") or old_id)
+                if old_id == DEFAULT_PLAN_ID or src.get("is_default"):
+                    self._get_or_create_default_plan(ctx, lang, now)
+                    plan_map[old_id] = DEFAULT_PLAN_ID
+                    plan_map[DEFAULT_PLAN_ID] = DEFAULT_PLAN_ID
+                    continue
                 existing = self.store.all_plans().get(old_id)
                 if existing is not None and str(existing.get("owner_id")) != owner:
                     target_id = self.store.next_id("pl_")
@@ -898,9 +945,15 @@ class PlanService:
                 old_id = str(src.get("id") or old_id)
                 old_plan_id = str(src.get("plan_id") or "")
                 target_plan = plan_map.get(old_plan_id)
+                if not target_plan and old_plan_id == DEFAULT_PLAN_ID:
+                    self._get_or_create_default_plan(ctx, lang, now)
+                    target_plan = DEFAULT_PLAN_ID
                 if not target_plan:
                     existing_plan = self.store.get_plan(old_plan_id)
-                    if existing_plan is not None and str(existing_plan.get("owner_id")) == owner:
+                    if existing_plan is not None and (
+                        self._is_default_plan(existing_plan)
+                        or str(existing_plan.get("owner_id")) == owner
+                    ):
                         target_plan = old_plan_id
                 if not target_plan:
                     continue
@@ -931,6 +984,9 @@ class PlanService:
                 old_id = str(src.get("id") or old_id)
                 old_target = str(src.get("target_id") or "")
                 target = plan_map.get(old_target) or task_map.get(old_target)
+                if not target and old_target == DEFAULT_PLAN_ID:
+                    self._get_or_create_default_plan(ctx, lang, now)
+                    target = DEFAULT_PLAN_ID
                 if not target:
                     continue
                 existing = self.store.all_reminders().get(old_id)
@@ -968,27 +1024,37 @@ class PlanService:
         owner = self._owner(ctx)
         now = self.now()
         plan_id = str(args.get("plan_id") or "").strip()
-        if not plan_id:
-            raise PlanError("usage", namespace="task", sub="add")
-        plan = self._owned_plan(plan_id, owner)
-        if plan.get("status") not in OPEN_PLAN_STATUSES:
-            raise PlanError("plan_not_active", id=plan_id)
-        title = str(args.get("title") or "").strip()
-        if not title:
-            count = len(self._tasks_of_plan(plan_id)) + 1
-            title = (
-                f"{plan.get('title', '')} · 第 {count} 次执行"
-                if lang == "zh"
-                else f"{plan.get('title', '')} · execution {count}"
-            )
-        title = self._check_title(title)
-        note = self._check_note(str(args.get("note") or ""))
-        what = self._check_text(args.get("what"))
-        how = self._check_text(args.get("how"))
-        who = self._parse_who(args.get("who"), owner)
-        due_dt = parse_time(args["due"], self.tz, now) if str(args.get("due") or "").strip() else None
         with self.store.lock:
             self.store.ensure_writable()
+            if plan_id:
+                plan = self._owned_plan(plan_id, owner)
+            else:
+                # 临时任务：未指定计划时放入唯一的默认计划
+                plan, _created = self._get_or_create_default_plan(ctx, lang, now)
+                plan_id = plan["id"]
+            if plan.get("status") not in OPEN_PLAN_STATUSES:
+                raise PlanError("plan_not_active", id=plan_id)
+            title = str(args.get("title") or "").strip()
+            if not title:
+                if self._is_default_plan(plan):
+                    title = "临时任务" if lang == "zh" else "Temporary task"
+                else:
+                    count = len(self._tasks_of_plan(plan_id)) + 1
+                    title = (
+                        f"{plan.get('title', '')} · 第 {count} 次执行"
+                        if lang == "zh"
+                        else f"{plan.get('title', '')} · execution {count}"
+                    )
+            title = self._check_title(title)
+            note = self._check_note(str(args.get("note") or ""))
+            what = self._check_text(args.get("what"))
+            how = self._check_text(args.get("how"))
+            who = self._parse_who(args.get("who"), owner)
+            due_dt = (
+                parse_time(args["due"], self.tz, now)
+                if str(args.get("due") or "").strip()
+                else None
+            )
             task_id = self.store.next_id("tk_")
             task = {
                 "id": task_id,
@@ -1158,7 +1224,10 @@ class PlanService:
         owner = self._owner(ctx)
         task = self._owned_task(args.get("id"), owner)
         plan = self.store.get_plan(task.get("plan_id"))
-        if plan is None or str(plan.get("owner_id")) != owner:
+        if plan is None or (
+            not self._is_default_plan(plan)
+            and str(plan.get("owner_id")) != owner
+        ):
             raise PlanError("not_found", id=task.get("plan_id", ""))
         if plan.get("status") in ("done", "cancelled"):
             raise PlanError("plan_ended", id=plan["id"])
@@ -1205,6 +1274,56 @@ class PlanService:
 
     def _task_help(self, args, ctx, lang):
         return help_text("task", lang)
+
+    def _plan_reminders(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        zh = lang == "zh"
+        rems = [
+            r for r in self.store.all_reminders().values()
+            if str(r.get("owner_id")) == owner
+            and r.get("state") != "cancelled"
+        ]
+        rems.sort(
+            key=lambda r: (float(r.get("fire_at_ts") or 0), str(r.get("id")))
+        )
+        lines = [
+            f"提醒（{len(rems)}）" if zh else f"Reminders ({len(rems)})"
+        ]
+        if not rems:
+            lines.append("（无）" if zh else "(none)")
+            return "\n".join(lines)
+        repeat_names = {
+            "none": ("一次", "once"),
+            "daily": ("每天", "daily"),
+            "weekly": ("每周", "weekly"),
+            "monthly": ("每月", "monthly"),
+        }
+        state_names = {
+            "scheduled": ("待触发", "scheduled"),
+            "fired": ("已触发", "fired"),
+            "missed": ("已错过", "missed"),
+        }
+        for rem in rems:
+            _kind, target = self.reminder_targets(rem)
+            subject = str(
+                rem.get("subject")
+                or ((target or {}).get("title") or "")
+                or rem.get("target_id")
+                or ""
+            )
+            target_id = str(rem.get("target_id") or "")
+            repeat = repeat_names.get(rem.get("repeat", "none"), (rem.get("repeat", "none"),) * 2)
+            state = state_names.get(rem.get("state", ""), (rem.get("state", ""),) * 2)
+            fire = format_dt(rem.get("fire_at"), self.tz)
+            if zh:
+                lines.append(
+                    f"⏰ {fire} {repeat[0]} {state[0]}：{target_id} {subject}"
+                )
+            else:
+                lines.append(
+                    f"⏰ {fire} {repeat[1]} {state[1]}: {target_id} {subject}"
+                )
+        return "\n".join(lines)
 
     # ---------- reminders ----------
 
@@ -1463,17 +1582,102 @@ class PlanService:
         self.store.put_task(task)
         return task
 
-    def _get_or_create_default_plan(self, ctx, lang, now):
+    def _is_default_plan(self, plan):
+        return bool(plan) and (
+            str(plan.get("id")) == DEFAULT_PLAN_ID or bool(plan.get("is_default"))
+        )
+
+    def _new_default_plan_record(self, ctx, now):
         owner = self._owner(ctx)
-        for plan in self.store.all_plans().values():
-            if (
-                str(plan.get("owner_id")) == owner
-                and plan.get("is_default")
-                and plan.get("status") in OPEN_PLAN_STATUSES
-            ):
+        plan = {
+            "id": DEFAULT_PLAN_ID,
+            "owner_id": owner,
+            "session": self._session(ctx),
+            "title": DEFAULT_PLAN_TITLE,
+            "note": "",
+            "why": "",
+            "what": "",
+            "who": [owner],
+            "when": "",
+            "where": "",
+            "how": "",
+            "is_default": True,
+            "status": "active",
+            "priority": 3,
+            "tags": [],
+            "due_at": None,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+            "completed_at": None,
+            "source": self._source(ctx),
+            "history": [],
+        }
+        self._add_history(plan, "created")
+        self.store.put_plan(plan)
+        return plan
+
+    def _migrate_default_plan(self):
+        """把旧版本按 owner 生成的默认计划合并为唯一的 pl_000000。"""
+        with self.store.lock:
+            plans = dict(self.store.all_plans())
+            candidates = [p for p in plans.values() if self._is_default_plan(p)]
+            if not candidates:
+                return
+            self.store.ensure_writable()
+            now = self.now()
+            target = plans.get(DEFAULT_PLAN_ID)
+            if target is None:
+                candidates.sort(key=lambda p: str(p.get("created_at") or ""))
+                target = candidates[0]
+                old_target_id = str(target.pop("id", ""))
+                self.store.delete_plan(old_target_id)
+                target["id"] = DEFAULT_PLAN_ID
+                self.store.put_plan(target)
+                for task in self.store.all_tasks().values():
+                    if str(task.get("plan_id")) == old_target_id:
+                        task["plan_id"] = DEFAULT_PLAN_ID
+                for rem in self.store.all_reminders().values():
+                    if str(rem.get("target_id")) == old_target_id:
+                        rem["target_id"] = DEFAULT_PLAN_ID
+            merge_ids = [
+                str(p.get("id"))
+                for p in candidates
+                if p is not target and str(p.get("id")) != DEFAULT_PLAN_ID
+            ]
+            target["is_default"] = True
+            target["title"] = DEFAULT_PLAN_TITLE
+            target["status"] = "active"
+            target["completed_at"] = None
+            target["updated_at"] = now.isoformat()
+            for merge_id in set(merge_ids):
+                for task in self.store.all_tasks().values():
+                    if str(task.get("plan_id")) == merge_id:
+                        task["plan_id"] = DEFAULT_PLAN_ID
+                for rem in self.store.all_reminders().values():
+                    if str(rem.get("target_id")) == merge_id:
+                        rem["target_id"] = DEFAULT_PLAN_ID
+                self.store.delete_plan(merge_id)
+            for plan in self.store.all_plans().values():
+                if str(plan.get("id")) != DEFAULT_PLAN_ID and plan.get("is_default"):
+                    plan["is_default"] = False
+            self.store.save()
+
+    def _get_or_create_default_plan(self, ctx, lang, now):
+        plan = self.store.get_plan(DEFAULT_PLAN_ID)
+        if plan is not None:
+            if not plan.get("is_default"):
+                plan["is_default"] = True
+                plan["title"] = DEFAULT_PLAN_TITLE
+                plan["status"] = "active"
+                plan["completed_at"] = None
+                plan["updated_at"] = now.isoformat()
+            return plan, False
+        if any(p.get("is_default") for p in self.store.all_plans().values()):
+            self._migrate_default_plan()
+            plan = self.store.get_plan(DEFAULT_PLAN_ID)
+            if plan is not None:
                 return plan, False
-        title = "默认计划" if lang == "zh" else "Default plan"
-        return self._new_plan_record(title, ctx, now, is_default=True), True
+        return self._new_default_plan_record(ctx, now), True
 
     def _task_for_plan_reminder(self, plan, title, ctx, now, fire_dt):
         tasks = self._open_tasks(self._owner(ctx), plan["id"])

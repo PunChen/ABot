@@ -296,6 +296,14 @@ COMMANDS = {
         "usage_zh": "remind [目标ID] <时间> [| title=... | plan=... | notify=... | every=... | until=...]",
         "usage_en": "remind [target_id] <time> [| title=... | plan=... | notify=... | every=... | until=...]",
     },
+    ("plan", "reminders"): {
+        "aliases": ["提醒列表", "提醒清单", "查看提醒"],
+        "args": {},
+        "desc_zh": "查看当前用户的提醒（含默认计划下的临时提醒）",
+        "desc_en": "List the user's reminders (including temporary ones in the default plan)",
+        "usage_zh": "reminders",
+        "usage_en": "reminders",
+    },
     ("plan", "unremind"): {
         "aliases": ["remind off", "取消提醒", "关闭提醒"],
         "args": {
@@ -351,7 +359,7 @@ COMMANDS = {
     ("task", "add"): {
         "aliases": ["添加", "新增", "新建"],
         "args": {
-            "plan_id": {"type": "string", "required": True},
+            "plan_id": {"type": "string"},
             "title": {"type": "string"},
             "what": {"type": "string"},
             "how": {"type": "string"},
@@ -359,10 +367,10 @@ COMMANDS = {
             "due": {"type": "string"},
             "note": {"type": "string"},
         },
-        "desc_zh": "为计划创建一次实际执行任务（what=目标，how=过程）",
-        "desc_en": "Add an execution task to a plan (what=goal, how=process)",
-        "usage_zh": "add <plan_id> [| title=... | what=... | how=... | who=... | due=... | note=...]",
-        "usage_en": "add <plan_id> [| title=... | what=... | how=... | who=... | due=... | note=...]",
+        "desc_zh": "创建任务（未给计划时放入默认计划；what=目标，how=过程）",
+        "desc_en": "Add a task (if no plan is given it goes to the default plan; what=goal, how=process)",
+        "usage_zh": "add [<plan_id>] [| title=... | what=... | how=... | who=... | due=... | note=...]",
+        "usage_en": "add [<plan_id>] [| title=... | what=... | how=... | who=... | due=... | note=...]",
     },
     ("task", "list"): {
         "aliases": ["列表"],
@@ -477,6 +485,14 @@ COMMANDS = {
         "desc_en": "Add a reminder to a task (auto-creates task in default plan; recipients default to creator)",
         "usage_zh": "remind [目标ID] <时间> [| title=... | plan=... | notify=... | every=...]",
         "usage_en": "remind [target_id] <time> [| title=... | plan=... | notify=... | every=...]",
+    },
+    ("task", "reminders"): {
+        "aliases": ["提醒列表", "提醒清单", "查看提醒"],
+        "args": {},
+        "desc_zh": "查看当前用户的提醒（含默认计划下的临时提醒）",
+        "desc_en": "List the user's reminders (including temporary ones in the default plan)",
+        "usage_zh": "reminders",
+        "usage_en": "reminders",
     },
     ("task", "unremind"): {
         "aliases": ["remind off", "取消提醒", "关闭提醒"],

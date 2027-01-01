@@ -195,12 +195,15 @@ def parse_command(namespace, text):
             raise PlanError("usage", namespace=namespace, sub="import")
         return "import", {"data": rest.strip()}
 
-    # remind off -> unremind
+    # remind off -> unremind；remind list -> reminders
     if low in ("remind", "提醒"):
         rparts = rest.split(None, 1)
-        if rparts and (rparts[0].lower() == "off" or rparts[0] == "关闭"):
+        action = rparts[0].lower() if rparts else ""
+        if action in ("off", "关闭"):
             sub = "unremind"
             rest = rparts[1] if len(rparts) > 1 else ""
+        elif action in ("list", "列表", "查看", "清单"):
+            return "reminders", {}
         else:
             sub = "remind"
     else:
@@ -210,6 +213,8 @@ def parse_command(namespace, text):
 
     if sub == "help":
         return "help", {}
+    if sub == "reminders":
+        return "reminders", {}
 
     head, fields = split_head_fields(rest)
 
@@ -229,11 +234,16 @@ def parse_command(namespace, text):
             allowed = {"plan_id", "title", "what", "how", "who", "due", "note"}
             args = fields_to_args(namespace, fields, allowed)
             head_parts = head.split(None, 1)
-            if not head_parts:
-                raise PlanError("usage", namespace=namespace, sub=sub)
-            args.setdefault("plan_id", head_parts[0])
-            if len(head_parts) > 1 and "title" not in args:
-                args["title"] = head_parts[1].strip()
+            if head_parts:
+                first = head_parts[0]
+                rest_head = head_parts[1].strip() if len(head_parts) > 1 else ""
+                if first.lower().startswith("pl_"):
+                    args.setdefault("plan_id", first)
+                    if rest_head and "title" not in args:
+                        args["title"] = rest_head
+                elif "title" not in args:
+                    # 未给计划号时视为临时任务（服务层放入默认计划）
+                    args["title"] = head.strip()
         return sub, args
 
     if sub == "list":

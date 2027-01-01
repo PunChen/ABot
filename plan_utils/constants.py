@@ -7,6 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SCHEMA_VERSION = 1
+DEFAULT_PLAN_ID = "pl_000000"
+DEFAULT_PLAN_TITLE = "默认计划"
 
 PLAN_STATUSES = ("active", "paused", "done", "cancelled")
 TASK_STATUSES = ("todo", "in_progress", "blocked", "done", "cancelled")
@@ -71,6 +73,8 @@ DEFAULT_NL_ALLOW_COMMANDS = [
     "task.reopen",
     "task.edit",
     "plan.remind",
+    "plan.reminders",
+    "task.reminders",
     "plan.unremind",
     "plan.review",
     "plan.lang",

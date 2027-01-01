@@ -38,6 +38,7 @@ abot lang <chinese|english>  设置语音语言
 abot voice <on|off>          开启/关闭语音回复
 abot voice <private|group>   语音输入作用域（默认仅私聊）
 abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
+abot plan reminders          查看当前用户的提醒（含默认计划下的临时提醒）
 abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
 abot 计划 <子命令> ...       同上（中文关键字）
 abot 任务 <子命令> ...       同上（中文关键字）
@@ -63,6 +64,8 @@ abot help                    显示帮助
 
 **概念**：`计划（plan）` 是整体目标（如“每周写周报”），内容按 **5W+1H** 存储：`why`（为什么）、`what`（做什么/目标）、`who`（谁做，默认创建者）、`when`（何时）、`where`（何地）、`how`（如何）；不区分正式/非正式计划。`任务（task）` 是计划的每一次实际执行（如“本周写周报”），用 `what`（目标）与 `how`（过程）描述本次执行；任务必须属于某个计划。`提醒` 是任务的执行监督方式，提醒对象默认创建者。
 
+**默认计划**：系统只有一个默认计划 `pl_000000`（标题 `默认计划`），用于存放**临时任务**和**临时提醒**；默认计划**不能删除、不能修改、不能暂停/完成/取消**，且**默认不在计划列表中展示**，但可以通过任务/提醒命令查看其内容（`task list` / `task show` / `plan reminders`）。
+
 ### 快速示例
 
 ```
@@ -70,6 +73,8 @@ abot plan add 每周写周报 | why=同步团队进展 | what=每周五前提交
 abot 计划 添加 每周写周报 | 为什么=同步团队进展 | 做什么=每周五前提交周报 | 如何=周四收集周五初稿 | 截止=2026-12-31
 abot task add pl_000001 | title=第 1 周写周报 | what=提交第 1 周周报 | how=收集→初稿→提交 | due=2026-12-12 18:00
 abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 | 过程=列大纲、写正文 | 截止=2026-12-12 18:00
+abot task add 临时任务 | 目标=买牛奶        # 不写计划号 → 放入默认计划 pl_000000
+abot plan reminders                         # 查看当前用户提醒（含默认计划的临时提醒）
 abot plan list week
 abot task list overdue
 abot task done tk_000002 进展顺利
@@ -82,6 +87,7 @@ abot plan review week
 - 计划状态：`active/paused/done/cancelled`；任务状态：`todo/in_progress/blocked/done/cancelled`；
 - 计划进度 = 已完成任务 / 非取消任务；
 - `who` 默认为创建者（可逗号分隔指定多个）；任务 `what`/`how` 描述目标与过程；
+- 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 设置/修改计划或任务的截止时间（`due`）会**自动生成到期提醒**（一次性，提醒对象默认创建者）；清除截止时间、完成/取消会取消提醒，重开会恢复未来时间的提醒；
 - 列表与详情会显示提醒状态：`plan list` / `task list` 中的 `⏰ N`，`plan show` 中的 `待触发提醒：N`，`task show` 列出提醒详情；
 - 完整命令：`abot plan help` / `abot 计划 帮助`，`abot task help` / `abot 任务 帮助`。
@@ -109,7 +115,7 @@ abot 这周五的周报写完了，进展顺利
 - 未配置 provider / 超时 / 非法 JSON 时自动回退到关键字解析或普通对话，不影响关键字命令；
 - 创建计划时**不会反复追问**：缺少标题会直接以默认标题（`新计划` / `New plan`）创建；缺少截止/优先级/5W+1H 等可选信息也不追问，可之后再补；`who` 默认创建者；
 - 自然语言可抽取 5W+1H 字段（`why`/`what`/`who`/`when`/`where`/`how`）及任务的目标/过程；
-- 自然语言创建计划/任务时给出截止时间会自动生成到期提醒，不需要再额外说“提醒我”；
+- 自然语言创建计划/任务时给出截止时间会自动生成到期提醒，不需要再额外说“提醒我”；未指定计划的临时任务会放入默认计划 `pl_000000`；
 - 支持**引用回复**：引用一条消息后说“这个计划完成了吗 / 给它加个提醒”，路由会结合被引用消息和最近对话上下文解析指代；
 - 主要配置项：`plan_nl_enabled`、`plan_llm_enabled`、`plan_llm_provider_id`、`plan_llm_timeout_s`、`plan_llm_confidence_threshold`、`plan_reply_language` 等（详见 WebUI 插件配置说明）。
 
@@ -118,12 +124,14 @@ abot 这周五的周报写完了，进展顺利
 提醒是**任务的执行监督**，有两种创建方式：
 
 - **到期自动提醒**：创建/修改计划或任务时设置 `due` 会自动生成一条到期提醒（收件人默认创建者）；修改 `due` 自动改期，清除 `due`、完成/取消自动取消，重开恢复未来时间的提醒；插件启动时也会为历史已有截止时间的计划/任务补建到期提醒（幂等）；
-- **手动提醒**：`abot plan remind ...` 或直接说“提醒我…”。未指定目标时，在用户的**默认计划**（`默认计划`，不存在则自动创建）下创建任务并关联提醒，不追问挂在哪个计划；提醒对象默认创建者，可用 `notify=` 指定其他用户/群。
+- **手动提醒**：`abot plan remind ...` 或直接说“提醒我…”。未指定目标时，在唯一的隐藏默认计划 `pl_000000` 下创建任务并关联提醒，不追问挂在哪个计划；提醒对象默认创建者，可用 `notify=` 指定其他用户/群。
+- **查看提醒**：`abot plan reminders`（别名 `提醒列表` / `查看提醒` / `plan remind list`；`task reminders` 同义）可查看当前用户的提醒，包含默认计划下的临时提醒；`task list` / `task show` 可查看默认计划中的临时任务。
 
 ```
 abot 1分钟后提醒我打字
 abot plan remind tk_000002 2027-01-02 09:00 | every=daily
 abot plan remind | time=23:21 | title=打字 | notify=2222,group:999
+abot plan reminders
 ```
 
 到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。任务提醒推送包含任务 ID 与任务名称（如 `⏰ 任务提醒：tk_000002 写周报（2027-01-02 09:00）`）。时间支持 `YYYY-MM-DD [HH:MM]`、`HH:MM`（今日）、`今天/明天/today/tomorrow`、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）。目标可以是任务（`tk_*`）；传计划 ID（`pl_*`）时会自动选用/创建其下任务。`notify` 支持用户 ID、`group:<群号>`、完整会话字符串；默认创建者。
