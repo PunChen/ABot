@@ -121,6 +121,10 @@ class PlanImageTest(unittest.TestCase):
         dummy = DummyBot()
         dummy.plan_settings = self.service.settings
         dummy.plan_service = self.service
+        dummy.is_running = lambda: True
+        dummy.on_plan = lambda args, ctx: self.service.handle(
+            "plan", args, ctx
+        )
         old_bot = main.bot
         main.bot = dummy
         try:
@@ -165,6 +169,17 @@ class PlanImageTest(unittest.TestCase):
             )
             self.assertIsNotNone(rem_path)
             self.assertTrue(os.path.isfile(rem_path))
+
+            # 关键字入口经 handle_message 后必须把图片标记传回调用方 ctx
+            kw_ctx = dict(self.ctx)
+            kw_text = asyncio.run(main.handle_message("plan tree image", kw_ctx))
+            self.assertIn("计划树", kw_text)
+            self.assertTrue(kw_ctx.get("_plan_tree_image"))
+            kw_path = asyncio.run(
+                main.ABot._image_result_path(None, kw_text, kw_ctx)
+            )
+            self.assertIsNotNone(kw_path)
+            self.assertTrue(os.path.isfile(kw_path))
         finally:
             main.bot = old_bot
 

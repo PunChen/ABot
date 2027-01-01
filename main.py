@@ -113,6 +113,7 @@ def process_event(text, ctx=None):
 
 async def handle_message(text, ctx=None):
     """异步入口：关键字命令走同步分发；否则 TALK 模式下尝试 LLM 自然语言路由。"""
+    caller_ctx = ctx if isinstance(ctx, dict) else None
     ctx = dict(ctx or {})
     text = (text or "").strip()
     if not text:
@@ -135,6 +136,14 @@ async def handle_message(text, ctx=None):
         reply = await asyncio.to_thread(process_event, text, ctx)
     if history_key and reply:
         _remember_exchange(history_key, text, reply)
+    if caller_ctx is not None:
+        for key in (
+            "_plan_tree_image",
+            "_task_list_image",
+            "_reminder_list_image",
+        ):
+            if key in ctx:
+                caller_ctx[key] = ctx[key]
     return reply
 
 

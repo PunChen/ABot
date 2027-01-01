@@ -4,6 +4,13 @@
 
 **维护约定**：每次代码更新（新增功能、行为调整、缺陷修复）在发布前于文件顶部新增/更新当前版本条目，并同步 `metadata.yaml` 的 `version`；纯文档整理可归入当前版本条目的 `Docs` / 测试项的 `Tests`。
 
+## [v1.8.4] - 2027-01-02
+
+### Fixed
+- 修复图片请求最终仍发送文本的问题：`handle_message` 内部会复制 `ctx`，服务层写入的 `_plan_tree_image` / `_task_list_image` / `_reminder_list_image` 标记没有回传到 ABot 事件处理器，导致 `_image_result_path` 始终检测不到标记。
+- 现在 `handle_message` 结束前会把上述图片标记同步回调用方 `ctx`；关键字命令与自然语言路由的图片请求都能真正走 `event.image_result`。
+- 新增经 `handle_message` 的回归测试（`plan tree image`）。
+
 ## [v1.8.3] - 2027-01-02
 
 ### Fixed
