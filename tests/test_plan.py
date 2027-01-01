@@ -534,6 +534,33 @@ class ReminderTest(BaseServiceTest):
         self.assertIn("已取消", reply)
         self.assertEqual(list(self.store.all_reminders().values())[0]["state"], "cancelled")
 
+    def test_task_reminder_text_includes_task_id_and_title(self):
+        self.add_plan()
+        self.service.handle("task", "add pl_000001 | 标题=任务一", self.ctx)
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-02 09:00", self.ctx
+        )
+        rem = list(self.store.all_reminders().values())[0]
+        task = self.store.get_task("tk_000002")
+        text = self.service.reminder_text(rem, task)
+        self.assertIn("任务提醒", text)
+        self.assertIn("tk_000002", text)
+        self.assertIn("任务一", text)
+
+    def test_task_reminder_text_english_includes_id(self):
+        self.service.handle("plan", "lang en", self.ctx)
+        self.service.handle("plan", "add Plan", self.ctx)
+        self.service.handle("task", "add pl_000001 | title=Task one", self.ctx)
+        self.service.handle(
+            "task", "remind tk_000002 2027-01-02 09:00", self.ctx
+        )
+        rem = list(self.store.all_reminders().values())[0]
+        task = self.store.get_task("tk_000002")
+        text = self.service.reminder_text(rem, task)
+        self.assertIn("Task reminder", text)
+        self.assertIn("tk_000002", text)
+        self.assertIn("Task one", text)
+
     def test_remind_without_target_auto_creates_plan_and_task(self):
         reply = self.service.handle(
             "plan", "remind | time=2027-01-01 13:00 | title=打字", self.ctx
@@ -1091,6 +1118,7 @@ class SchedulerTest(BaseServiceTest):
         self.assertEqual(rem["state"], "fired")
         self.assertEqual(ctx.sent[0][0], self.ctx["session"])
         self.assertIn("任务提醒", ctx.sent[0][1].chain[0].text)
+        self.assertIn("tk_000002", ctx.sent[0][1].chain[0].text)
         asyncio.run(scheduler.scan_once(due))
         self.assertEqual(len(ctx.sent), 1)
 

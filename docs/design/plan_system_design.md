@@ -846,8 +846,8 @@ await self.context.send_message(rem["session"], MessageChain([Comp.Plain(text)])
 - `send_message` 返回 `False` 表示未找到平台/会话，按发送失败处理并重试，不能当成成功；
 
 - 文案按 `rem["lang"]` 选择中/英模板：
-  - 中文：`⏰ 计划提醒：{title}（截止 {due}）` / `⏰ 任务提醒：{title}（{due}）`
-  - 英文：`⏰ Plan reminder: {title} (due {due})` / `⏰ Task reminder: {title} ({due})`
+  - 中文：`⏰ 计划提醒：{title}（截止 {due}）` / `⏰ 任务提醒：{task_id} {title}（{due}）`
+  - 英文：`⏰ Plan reminder: {title} (due {due})` / `⏰ Task reminder: {task_id} {title} ({due})`
 - 发送前检查目标：若目标不存在、已 done/cancelled（任务或所属计划），提醒置 `cancelled`，不发送；
 - 发送目标使用创建时保存的 `session`；注意 AstrBot 文档提示：`unified_msg_origin` 可能受 `unique_session` 设置影响，长期存储前需确认该设置保持稳定；群聊目标可另存 `get_group_id()` 作为兜底（后续支持群提醒时使用）。
 

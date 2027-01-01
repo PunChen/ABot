@@ -1740,11 +1740,15 @@ class PlanService:
     def reminder_text(self, rem, target):
         lang = rem.get("lang") if rem.get("lang") in ("zh", "en") else "zh"
         title = str(rem.get("subject") or target.get("title", ""))
+        target_id = str(target.get("id") or rem.get("target_id") or "")
         due = format_dt(target.get("due_at"), self.tz) if target.get("due_at") else None
         if rem.get("target_kind") == "plan":
             if lang == "zh":
                 return f"⏰ 计划提醒：{title}（截止 {due}）" if due else f"⏰ 计划提醒：{title}"
             return f"⏰ Plan reminder: {title} (due {due})" if due else f"⏰ Plan reminder: {title}"
+        prefix = f"{target_id} " if target_id else ""
         if lang == "zh":
-            return f"⏰ 任务提醒：{title}（{due}）" if due else f"⏰ 任务提醒：{title}"
-        return f"⏰ Task reminder: {title} ({due})" if due else f"⏰ Task reminder: {title}"
+            base = f"⏰ 任务提醒：{prefix}{title}"
+            return f"{base}（{due}）" if due else base
+        base = f"⏰ Task reminder: {prefix}{title}"
+        return f"{base} ({due})" if due else base

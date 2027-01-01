@@ -126,7 +126,7 @@ abot plan remind tk_000002 2027-01-02 09:00 | every=daily
 abot plan remind | time=23:21 | title=打字 | notify=2222,group:999
 ```
 
-到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。时间支持 `YYYY-MM-DD [HH:MM]`、`HH:MM`（今日）、`今天/明天/today/tomorrow`、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）。目标可以是任务（`tk_*`）；传计划 ID（`pl_*`）时会自动选用/创建其下任务。`notify` 支持用户 ID、`group:<群号>`、完整会话字符串；默认创建者。
+到期后由 AstrBot 主动消息推送（默认每 30 秒扫描一次）。任务提醒推送包含任务 ID 与任务名称（如 `⏰ 任务提醒：tk_000002 写周报（2027-01-02 09:00）`）。时间支持 `YYYY-MM-DD [HH:MM]`、`HH:MM`（今日）、`今天/明天/today/tomorrow`、`+Nm`（N 分钟后）、`+Nh`（N 小时后）、`+Nd`（N 天后）。目标可以是任务（`tk_*`）；传计划 ID（`pl_*`）时会自动选用/创建其下任务。`notify` 支持用户 ID、`group:<群号>`、完整会话字符串；默认创建者。
 
 ### 数据文件
 
