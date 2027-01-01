@@ -18,6 +18,19 @@ from .constants import DEFAULT_NL_ALLOW_COMMANDS
 
 
 class PlanRouter:
+    _RENDER_MODE_COMMANDS = {
+        "plan.tree",
+        "task.list",
+        "plan.reminders",
+        "task.reminders",
+    }
+    _IMAGE_INTENT_RE = re.compile(
+        r"(图片|图像|卡片|截图|image|picture|pic|img|screenshot)", re.I
+    )
+    _TEXT_INTENT_RE = re.compile(
+        r"(纯文本|文本|文字|复制|copy|text)", re.I
+    )
+
     def __init__(self, service, settings, provider=None):
         self.service = service
         self.settings = settings
@@ -280,6 +293,7 @@ class PlanRouter:
             return self._clarify_text(parsed.get("clarify_question"), lang)
         if not parsed["actions"]:
             return None
+        self._apply_explicit_view_mode(parsed["actions"], text)
         ctx2 = dict(ctx)
         ctx2["source"] = "chat"
         results = []
@@ -313,3 +327,14 @@ class PlanRouter:
         if question:
             return question
         return "请再说得具体一些。" if lang == "zh" else "Could you be more specific?"
+
+    def _apply_explicit_view_mode(self, actions, text):
+        raw = str(text or "")
+        want_image = bool(self._IMAGE_INTENT_RE.search(raw))
+        want_text = bool(self._TEXT_INTENT_RE.search(raw))
+        if want_image == want_text:
+            return
+        mode = "image" if want_image else "text"
+        for action in actions:
+            if action.get("command") in self._RENDER_MODE_COMMANDS:
+                action.setdefault("args", {})["mode"] = mode

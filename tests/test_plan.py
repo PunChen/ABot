@@ -1595,6 +1595,52 @@ class RouterTest(BaseServiceTest):
         self.assertIn("计划树", reply)
         self.assertTrue(ctx.get("_plan_tree_image"))
 
+    def test_nl_explicit_image_request_for_tree_and_tasks(self):
+        self.add_plan("add 学英语")
+        self.service.handle(
+            "task", "add pl_000001 | title=背单词", self.ctx
+        )
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "plan.tree", "args": {}}],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        ctx = dict(self.ctx)
+        asyncio.run(
+            router.handle_natural_language("查看学英语计划树图片", ctx)
+        )
+        self.assertTrue(ctx.get("_plan_tree_image"))
+
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "task.list", "args": {}}],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        ctx = dict(self.ctx)
+        asyncio.run(router.handle_natural_language("查看任务列表图片", ctx))
+        self.assertTrue(ctx.get("_task_list_image"))
+
+    def test_nl_explicit_text_overrides_image_default(self):
+        self.add_plan("add 学英语")
+        self.settings.tree_render_mode = "image"
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [{"command": "plan.tree", "args": {}}],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        ctx = dict(self.ctx)
+        asyncio.run(router.handle_natural_language("查看计划树文本", ctx))
+        self.assertFalse(ctx.get("_plan_tree_image"))
+
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(
             {
