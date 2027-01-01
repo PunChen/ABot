@@ -853,7 +853,7 @@ async def scan_once(self, now=None):
 | [tests/test_plan.py](../../tests)（新增） | 单测（见第十四节） |
 | [tests/fake_astrbot.py](../../tests/fake_astrbot.py) | 增加 `AstrBotConfig` 与 provider 调用桩，支持 NL 路由测试 |
 | [tests/smoke_repl.py](../../tests/smoke_repl.py) | 增加 plan/task 命令与 NL 路由（mock provider）冒烟检查 |
-| [readme.md](../../readme.md) | 命令表、白名单、双语说明、NL 示例、AstrBot Provider 配置说明、数据文件说明 |
+| [README.md](../../README.md) | 命令表、白名单、双语说明、NL 示例、AstrBot Provider 配置说明、数据文件说明 |
 | `.gitignore` | 增加 `plan_utils/data/plans.json`（用户数据） |
 
 上下文传递（保持向后兼容）：
