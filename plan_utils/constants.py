@@ -59,6 +59,7 @@ DEFAULT_NL_ALLOW_COMMANDS = [
     "plan.list",
     "plan.show",
     "plan.edit",
+  "plan.convert",
     "plan.pause",
     "plan.resume",
     "plan.done",

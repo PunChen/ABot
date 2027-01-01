@@ -174,7 +174,10 @@ class PlanService:
 
     def _execute(self, namespace, sub, args, ctx, lang):
         if namespace == "plan":
-            if sub in ("add", "list", "show", "edit", "del", "export", "import", "review", "lang", "help"):
+            if sub in (
+                "add", "list", "show", "edit", "del", "convert",
+                "export", "import", "review", "lang", "help",
+            ):
                 return getattr(self, f"_plan_{sub}")(args, ctx, lang)
             if sub == "tree":
                 return self._plan_tree(args, ctx, lang)
@@ -238,6 +241,10 @@ class PlanService:
             "tag_too_long": ("标签过长（最多 {max} 字符）：{tag}", "Tag too long (max {max} chars): {tag}"),
             "not_found": ("未找到计划或任务：{id}", "Plan or task not found: {id}"),
             "plan_not_active": ("计划已结束，不能新增任务：{id}", "Plan is not active, cannot add task: {id}"),
+            "plan_has_children": (
+                "计划 {id} 还有 {count} 个子计划，不能转换为任务",
+                "Plan {id} has {count} sub-plan(s) and cannot be converted to a task",
+            ),
             "plan_ended": ("所属计划已结束：{id}", "The parent plan has ended: {id}"),
             "invalid_transition": (
                 "操作无效：当前状态 {from} 不能执行 {action}",
@@ -788,6 +795,127 @@ class PlanService:
         return (
             f"Deleted plan {plan['id']}{child_part} with {len(task_ids)} task(s) "
             f"and {len(reminders)} reminder(s)"
+        )
+
+    def _plan_convert(self, args, ctx, lang):
+        owner = self._owner(ctx)
+        now = self.now()
+        plan = self._owned_plan(args.get("id"), owner)
+        if self._is_default_plan(plan):
+            raise PlanError("default_plan_locked")
+        children = [
+            p for p in self.store.all_plans().values()
+            if str(p.get("parent_plan_id") or "") == str(plan["id"])
+        ]
+        if children:
+            raise PlanError(
+                "plan_has_children", id=plan["id"], count=len(children)
+            )
+        if plan.get("parent_plan_id"):
+            target_plan = self._owned_plan(plan["parent_plan_id"], owner)
+            if self._is_default_plan(target_plan):
+                raise PlanError("invalid_parent", id=plan["parent_plan_id"])
+            if target_plan.get("status") not in OPEN_PLAN_STATUSES:
+                raise PlanError("plan_ended", id=target_plan["id"])
+        else:
+            target_plan, _created = self._get_or_create_default_plan(
+                ctx, lang, now
+            )
+            if target_plan.get("status") not in OPEN_PLAN_STATUSES:
+                raise PlanError("plan_ended", id=target_plan["id"])
+        title = self._check_title(str(plan.get("title") or ""))
+        note = self._check_note(str(plan.get("note") or ""))
+        what = self._check_text(plan.get("what"))
+        how = self._check_text(plan.get("how"))
+        who = list(plan.get("who") or [owner]) or [owner]
+        plan_status = plan.get("status")
+        if plan_status == "done":
+            task_status = "done"
+        elif plan_status == "cancelled":
+            task_status = "cancelled"
+        else:
+            task_status = "todo"
+        completed_at = (
+            plan.get("completed_at") or now.isoformat()
+            if task_status == "done"
+            else None
+        )
+        with self.store.lock:
+            self.store.ensure_writable()
+            task_id = self.store.next_id("tk_")
+            task = {
+                "id": task_id,
+                "plan_id": target_plan["id"],
+                "owner_id": owner,
+                "session": self._session(ctx),
+                "title": title,
+                "note": note,
+                "what": what,
+                "how": how,
+                "who": who,
+                "status": task_status,
+                "due_at": plan.get("due_at"),
+                "blocked_reason": None,
+                "created_at": now.isoformat(),
+                "updated_at": now.isoformat(),
+                "completed_at": completed_at,
+                "source": "plan_convert",
+                "history": [],
+            }
+            self._add_history(
+                task,
+                "created",
+                from_plan=plan["id"],
+                plan_status=plan_status,
+            )
+            self.store.put_task(task)
+            moved = 0
+            for child_task in list(self.store.all_tasks().values()):
+                if str(child_task.get("plan_id")) != str(plan["id"]):
+                    continue
+                child_task["plan_id"] = target_plan["id"]
+                child_task["updated_at"] = now.isoformat()
+                self._add_history(
+                    child_task,
+                    "reparented",
+                    from_plan=plan["id"],
+                    to_plan=target_plan["id"],
+                )
+                moved += 1
+            transferred = 0
+            for rem in self.store.all_reminders().values():
+                if str(rem.get("target_id")) != str(plan["id"]):
+                    continue
+                rem["target_id"] = task_id
+                rem["target_kind"] = "task"
+                if not rem.get("subject"):
+                    rem["subject"] = title
+                rem["updated_at"] = now.isoformat()
+                if task_status in ("done", "cancelled") and rem.get("state") == "scheduled":
+                    rem["state"] = "cancelled"
+                transferred += 1
+            self.store.delete_plan(plan["id"])
+            self._sync_due_reminder("task", task, ctx, lang, now)
+            self.store.save()
+        if lang == "zh":
+            target_label = (
+                "默认计划" if self._is_default_plan(target_plan) else "父计划"
+            )
+            return (
+                f"已将计划 {plan['id']} 转换为任务 {task_id}：{title}"
+                f"（所属{target_label} {target_plan['id']}）；"
+                f"原计划的 {moved} 个任务已移入该计划，转移 {transferred} 条提醒，"
+                "原计划已移除"
+            )
+        target_label = (
+            "default plan"
+            if self._is_default_plan(target_plan)
+            else "parent plan"
+        )
+        return (
+            f"Converted plan {plan['id']} to task {task_id}: {title} "
+            f"(in {target_label} {target_plan['id']}); moved {moved} task(s), "
+            f"transferred {transferred} reminder(s), original plan removed"
         )
 
     def _plan_transition(self, action, args, ctx, lang):

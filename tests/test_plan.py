@@ -144,6 +144,8 @@ class KeywordParseTest(unittest.TestCase):
         )
         self.assertEqual(parse_command("task", "convert tk_000018")[0], "convert")
         self.assertEqual(parse_command("task", "转换 tk_000018")[0], "convert")
+        self.assertEqual(parse_command("plan", "convert pl_000001")[0], "convert")
+        self.assertEqual(parse_command("plan", "转换 pl_000001")[0], "convert")
 
     def test_parse_temp_task_and_reminder_list(self):
         sub, args = parse_command("task", "add")
@@ -817,6 +819,82 @@ class TaskConvertTest(BaseServiceTest):
         self.assertIsNotNone(plan)
         self.assertIsNone(plan["parent_plan_id"])
         self.assertIsNone(self.store.get_task("tk_000001"))
+        self.assertIsNotNone(self.store.get_plan("pl_000000"))
+
+
+class PlanConvertTest(BaseServiceTest):
+    def _task_titled(self, title):
+        return next(
+            (
+                task for task in self.store.all_tasks().values()
+                if task.get("title") == title
+            ),
+            None,
+        )
+
+    def test_convert_leaf_plan_to_task(self):
+        self.add_plan("add 父计划")
+        self.service.handle(
+            "plan",
+            "add 子计划 | parent=pl_000001 | what=子目标 | how=子过程 | due=2027-02-01",
+            self.ctx,
+        )
+        reply = self.service.handle("plan", "convert pl_000002", self.ctx)
+        self.assertIn("已将计划", reply)
+        self.assertIsNone(self.store.get_plan("pl_000002"))
+        task = self._task_titled("子计划")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["plan_id"], "pl_000001")
+        self.assertEqual(task["what"], "子目标")
+        self.assertEqual(task["how"], "子过程")
+        self.assertIsNotNone(task["due_at"])
+        reminders = [
+            rem for rem in self.store.all_reminders().values()
+            if rem.get("target_id") == task["id"]
+        ]
+        self.assertTrue(reminders)
+        self.assertTrue(
+            all(rem.get("target_kind") == "task" for rem in reminders)
+        )
+
+    def test_plan_with_children_cannot_convert(self):
+        self.add_plan("add 父计划")
+        self.service.handle(
+            "plan", "add 子计划 | parent=pl_000001", self.ctx
+        )
+        reply = self.service.handle("plan", "convert pl_000001", self.ctx)
+        self.assertIn("不能转换为任务", reply)
+        self.assertIn("子计划", reply)
+        self.assertIsNotNone(self.store.get_plan("pl_000001"))
+        self.assertIsNotNone(self.store.get_plan("pl_000002"))
+
+    def test_convert_plan_with_tasks_moves_tasks_to_parent(self):
+        self.add_plan("add 父计划")
+        self.service.handle(
+            "plan", "add 子计划 | parent=pl_000001", self.ctx
+        )
+        self.service.handle(
+            "task", "add pl_000002 | title=原任务", self.ctx
+        )
+        reply = self.service.handle("plan", "convert pl_000002", self.ctx)
+        self.assertIn("已将计划", reply)
+        self.assertIn("1 个任务", reply)
+        self.assertIsNone(self.store.get_plan("pl_000002"))
+        original = self.store.get_task("tk_000003")
+        self.assertEqual(original["plan_id"], "pl_000001")
+        converted = self._task_titled("子计划")
+        self.assertIsNotNone(converted)
+        self.assertEqual(converted["plan_id"], "pl_000001")
+
+    def test_convert_root_plan_to_task_uses_default_plan(self):
+        self.add_plan("add 根计划")
+        reply = self.service.handle("plan", "convert pl_000001", self.ctx)
+        self.assertIn("已将计划", reply)
+        self.assertIn("默认计划", reply)
+        self.assertIsNone(self.store.get_plan("pl_000001"))
+        task = self._task_titled("根计划")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["plan_id"], "pl_000000")
         self.assertIsNotNone(self.store.get_plan("pl_000000"))
 
 
@@ -1744,6 +1822,41 @@ class RouterTest(BaseServiceTest):
         self.assertIsNotNone(converted)
         self.assertIsNone(self.store.get_task("tk_000002"))
 
+    def test_nl_plan_convert(self):
+        self.add_plan("add 父计划")
+        self.service.handle(
+            "plan", "add 子计划 | parent=pl_000001", self.ctx
+        )
+        response = json.dumps(
+            {
+                "confidence": 0.9,
+                "actions": [
+                    {
+                        "command": "plan.convert",
+                        "args": {"id": "pl_000002"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        router, _provider = self.make_router([response])
+        reply = asyncio.run(
+            router.handle_natural_language(
+                "把pl_000002转换成任务", dict(self.ctx)
+            )
+        )
+        self.assertIn("已将计划", reply)
+        self.assertIsNone(self.store.get_plan("pl_000002"))
+        converted = next(
+            (
+                task for task in self.store.all_tasks().values()
+                if task.get("title") == "子计划"
+            ),
+            None,
+        )
+        self.assertIsNotNone(converted)
+        self.assertEqual(converted["plan_id"], "pl_000001")
+
     def test_nl_temp_task_without_plan_uses_default(self):
         response = json.dumps(
             {
@@ -2009,6 +2122,23 @@ class MainIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(converted)
         self.assertEqual(converted["parent_plan_id"], "pl_000001")
         self.assertIsNone(store.get_task("tk_000002"))
+
+    def test_plan_convert_shortcut(self):
+        store = self.main._ensure_bot().plan_service.store
+        self.main.process_event("plan add 父计划")
+        self.main.process_event("plan add 子计划 | parent=pl_000001")
+        reply = asyncio.run(self.main.handle_message("pl_000002 转换成任务"))
+        self.assertIn("已将计划", reply)
+        self.assertIsNone(store.get_plan("pl_000002"))
+        converted = next(
+            (
+                task for task in store.all_tasks().values()
+                if task.get("title") == "子计划"
+            ),
+            None,
+        )
+        self.assertIsNotNone(converted)
+        self.assertEqual(converted["plan_id"], "pl_000001")
 
     def test_reminder_cancel_shortcut(self):
         store = self.main._ensure_bot().plan_service.store

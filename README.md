@@ -40,6 +40,7 @@ abot voice <private|group>   语音输入作用域（默认仅私聊）
 abot plan <sub> ...          计划管理（整体计划，见 abot plan help）
 abot plan tree               查看计划树（默认文本；加 image 输出图片；默认计划不显示）
 abot plan reminders          查看当前用户的提醒（默认文本；加 image 输出图片）
+abot plan convert <plan_id>  把无子计划的计划转换为任务
 abot task <sub> ...          任务管理（每次实际执行，见 abot task help）
 abot task convert <tk_id>    把任务转换为原计划下的子计划
 abot task list               任务列表（默认文本；加 image 输出图片）
@@ -82,6 +83,8 @@ abot 任务 添加 pl_000001 | 标题=第 1 周写周报 | 目标=提交周报 |
 abot task add 临时任务 | 目标=买牛奶        # 不写计划号 → 放入默认计划 pl_000000
 abot task convert tk_000002                 # 转为任务当前计划下的子计划
 abot tk_000002 转换成计划                   # 转换快捷写法
+abot plan convert pl_000009                 # 无子计划的计划转为任务
+abot pl_000009 转换成任务                   # 反向转换快捷写法
 abot plan add 口语 | parent=pl_000001 | what=能流利交流  # 在学英语计划下建子计划
 abot plan tree                              # 查看计划层级（默认文本）
 abot plan tree image                        # 计划树图片卡片
@@ -109,6 +112,7 @@ abot plan review week
 - 任务不写 `plan_id` 时视为**临时任务**，放入默认计划 `pl_000000`；`task list` / `task show` 可查看，`plan reminders`（或 `task reminders` / `提醒列表`）可查看提醒；
 - 计划可创建**子计划**（`parent=pl_xxx`）；`plan list` 会以 `↳父计划ID` 标注层级，`plan tree` 展示树并列出每个计划下的全部任务；`plan show` 显示父计划/子计划；进度包含子孙任务；
 - **任务转计划**：`task convert <tk_id>`（或 `abot tk_xxx 转换成计划`）会在任务当前所属计划下创建子计划，复制 title/what/how/who/due/note，转移该任务的提醒，并移除原任务；不能把默认计划作为父计划（属于默认计划的任务会转为根计划）；源计划必须是打开状态；
+- **计划转任务**：`plan convert <pl_id>`（或 `abot pl_xxx 转换成任务`）只有在计划**没有子计划**时才允许；否则提示不能转换；转换后任务归入该计划的父计划（根计划则归入默认计划 `pl_000000`），原计划自身任务会移入目标计划，计划提醒转移到新任务，原计划移除；
 - **取消 vs 删除**：`cancel` 只把状态改为 `cancelled`，已取消的计划/任务不能再次 `cancel`，需要彻底删除时用 `del`/`delete`；`plan del` 会级联删除子计划、任务和提醒，`task del` 会级联删除提醒；提醒本身用 `unremind` 取消（或随计划/任务删除自动清理）；
 - **删除快捷写法**：明确写出 ID 的 `abot 删除pl_000005`、`abot 彻底删除pl_000005`、`abot 删除任务tk_000002`、`abot 取消提醒tk_000002` 会被直接归一化为对应命令，不经过自然语言模型；默认自然语言白名单仍不放开任意描述式删除，避免误删（需要放开可用配置 `plan_nl_allow_commands` 加入 `plan.del` / `task.del`）；
 - **计划树图片卡片**：默认 `plan tree` 输出可复制的纯文本；`abot plan tree image`（或 `计划树 图片`）用本地 Pillow 渲染 PNG（层级缩进、状态标签、进度条、任务勾选/划线、截止日期、任务 ID），NapCatQQ 直接发图片；`abot plan tree text` 强制文本；生成失败回退文本；配置 `plan_tree_render_mode`（默认 text，可设为 image）控制默认模式，`plan_image_render` 可关闭图片渲染；缓存位于 `<AstrBot>/data/plugin_data/ABot/cache/`；

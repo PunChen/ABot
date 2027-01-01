@@ -324,6 +324,23 @@ COMMANDS = {
         "usage_zh": "remind [目标ID] <时间> [| title=... | plan=... | notify=... | every=... | until=...]",
         "usage_en": "remind [target_id] <time> [| title=... | plan=... | notify=... | every=... | until=...]",
     },
+    ("plan", "convert"): {
+        "aliases": [
+            "to_task",
+            "convert",
+            "转换为任务",
+            "转换成任务",
+            "转成任务",
+            "转为任务",
+            "转任务",
+            "转换",
+        ],
+        "args": {"id": {"type": "string", "required": True}},
+        "desc_zh": "把无子计划的计划转换为任务（任务移到父计划；根计划移到默认计划）",
+        "desc_en": "Convert a plan with no sub-plans into a task (moves tasks to the parent plan; root plans go to the default plan)",
+        "usage_zh": "convert <pl_id>",
+        "usage_en": "convert <plan_id>",
+    },
     ("plan", "tree"): {
         "aliases": ["树", "树形", "计划树", "树状"],
         "args": {"mode": {"type": "string", "enum": ["text", "image"]}},
